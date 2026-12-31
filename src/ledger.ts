@@ -11,8 +11,10 @@ export interface LedgerPolicy {
   readonly maxProactiveNotificationsPerDay: number;
   readonly quietHours: QuietHours | null;
   readonly defaultProposalTtlMs: number;
-  /** Retained run records and idempotency records per snapshot; older entries leave through the archive seam. */
+  /** Retained run records per snapshot; older runs leave through the archive seam. */
   readonly maxRetainedRuns: number;
+  /** Retained idempotency records per snapshot; ages independently of the run window. */
+  readonly maxRetainedIdempotencyKeys: number;
 }
 
 export interface PrincipalLedger {
@@ -32,6 +34,7 @@ export const DEFAULT_LEDGER_POLICY: LedgerPolicy = cloneFrozen({
   quietHours: { startHour: 22, endHour: 8, utcOffsetMinutes: 0 },
   defaultProposalTtlMs: 15 * 60 * 1000,
   maxRetainedRuns: 10_000,
+  maxRetainedIdempotencyKeys: 10_000,
 });
 
 const MAX_RETENTION_WINDOW = 100_000;
@@ -51,6 +54,13 @@ export function validateLedgerPolicy(policy: LedgerPolicy): LedgerPolicy {
   }
   if (!Number.isInteger(policy.maxRetainedRuns) || policy.maxRetainedRuns < 1 || policy.maxRetainedRuns > MAX_RETENTION_WINDOW) {
     throw new RangeError(`LedgerPolicy.maxRetainedRuns must be an integer in 1..${MAX_RETENTION_WINDOW}`);
+  }
+  if (
+    !Number.isInteger(policy.maxRetainedIdempotencyKeys) ||
+    policy.maxRetainedIdempotencyKeys < 1 ||
+    policy.maxRetainedIdempotencyKeys > MAX_RETENTION_WINDOW
+  ) {
+    throw new RangeError(`LedgerPolicy.maxRetainedIdempotencyKeys must be an integer in 1..${MAX_RETENTION_WINDOW}`);
   }
   if (policy.quietHours !== null) {
     if (!isPlainObject(policy.quietHours)) {
@@ -90,6 +100,7 @@ export function buildLedgerPolicy(partial: Partial<LedgerPolicy> | undefined): L
     quietHours,
     defaultProposalTtlMs: partial.defaultProposalTtlMs ?? DEFAULT_LEDGER_POLICY.defaultProposalTtlMs,
     maxRetainedRuns: partial.maxRetainedRuns ?? DEFAULT_LEDGER_POLICY.maxRetainedRuns,
+    maxRetainedIdempotencyKeys: partial.maxRetainedIdempotencyKeys ?? DEFAULT_LEDGER_POLICY.maxRetainedIdempotencyKeys,
   };
   return validateLedgerPolicy(merged);
 }

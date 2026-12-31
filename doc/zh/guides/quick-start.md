@@ -44,7 +44,7 @@ const kernel = await Sluice.create({
   providers: [todo],
   archive: new MemoryRunArchive(),                              // 可选；接收超出留存窗口的哈希链运行记录
   // clock: () => new Date().toISOString(),                       // 可选；默认为系统时钟
-  // policy: { maxActionsPerDay: 200, maxRetainedRuns: 10_000, quietHours: { startHour: 22, endHour: 8 } },
+  // policy: { maxActionsPerDay: 200, maxRetainedRuns: 10_000, maxRetainedIdempotencyKeys: 10_000, quietHours: { startHour: 22, endHour: 8 } },
   // integrityKey: process.env.KERNEL_INTEGRITY_KEY,              // 可选 HMAC 密钥（16 个字符以上）
 });
 
@@ -107,7 +107,7 @@ const query = await kernel.ingestWithOutput({
 | `providers` | `[]` | 创建时注册的能力适配器 |
 | `archive` | 无 | 实现 `RunArchive` 的归档接收端，接收超出 `maxRetainedRuns` 的哈希链运行记录批次 |
 | `clock` | `() => new Date().toISOString()` | 返回规范 UTC 时间；每个事件读取一次 |
-| `policy` | `DEFAULT_LEDGER_POLICY` | 与默认值合并的局部覆盖，并经过校验（含 `maxRetainedRuns`） |
+| `policy` | `DEFAULT_LEDGER_POLICY` | 与默认值合并的局部覆盖，并经过校验（含 `maxRetainedRuns` 与 `maxRetainedIdempotencyKeys`） |
 | `policyEvaluator` | `defaultPolicyEvaluator` | 同步函数 `(ctx) => PolicyDecision` |
 | `integrityKey` | 无 | 16 个字符以上的密钥，启用 HMAC 提案摘要 |
 

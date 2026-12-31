@@ -69,10 +69,37 @@ interface KernelSnapshot {
 
 活跃快照保持有界大小，同时维持端到端的审计可核验性：
 
-- `LedgerPolicy.maxRetainedRuns`（`1..100_000` 的整数，默认 `10_000`）约束快照内保留的 `runs` 与 `idempotencyRecords` 条数。
+- `LedgerPolicy.maxRetainedRuns`（`1..100_000` 的整数，默认 `10_000`）约束快照内保留的 `runs` 条数；`LedgerPolicy.maxRetainedIdempotencyKeys`（相同取值范围与默认值）独立约束 `idempotencyRecords` 条数。
 - 每条 `RunRecord` 携带 `prevHash` 与 `recordHash`（对运行记录主体加 `prevHash` 的规范 JSON 计算 `sha256Canonical`）。`verifyRunChain(runs, expectedPrevHash?)` 逐条重算链节，并按需将首条记录锚定到 `null`（完整日志）或上一归档批次的 `headHash`。
 - 超出留存窗口的运行记录由 `trimRetention` 打包成冻结的 `ArchivedRunBatch`（`{ trimmedAt, runs, headHash }`），与草稿的下一个 `revision` 绑定入队，仅在快照保存成功后才冲刷给 `SluiceOptions.archive.append(batch)`。
 - 若归档写入抛出异常，该批次保留在队列头部，在下次快照成功提交时按顺序重试。内置的 `MemoryRunArchive` 提供冻结的内存归档，支持 `listBatches()` 与 `listRuns()`。
+
+## 外部锚定
+
+默认的本地宿主装配位于 `sluice-examples`：`FileRunArchive` 把归档批次存放在快照旁边，未设置 `SLUICE_INTEGRITY_KEY` 时宿主会生成 `<dataDir>/integrity.key`。快照、归档与密钥因此处于同一个数据目录信任域内。这一装配能防止意外损坏和随意改动；如果要在宿主被攻陷时仍保留篡改证据，就需要把哈希链锚定到该信任域之外。
+
+这里涉及两种不同的保护：
+
+- `integrityKey` 为 HMAC-SHA256 提案摘要（`computeProposalDigest`）提供密钥，把确认内容与秘密绑定。请把它放在数据目录之外（例如受保护的环境变量），这样改写快照的一方无法伪造摘要。
+- 运行记录哈希链（`prevHash` / `recordHash`）是未加钥的 SHA-256：只有当读者掌握写入方无法改写的锚点时，它才能揭示改动。`ArchivedRunBatch.headHash` 正是留存窗口的锚点，`verifyRunChain(runs, expectedPrevHash)` 负责校验这一链接。
+
+需要异地锚定时，实现 `RunArchive` 并以 `SluiceOptions.archive` 传入：
+
+```ts
+interface RunArchive {
+  append(batch: ArchivedRunBatch): Promise<void> | void;
+}
+
+interface ArchivedRunBatch {
+  readonly trimmedAt: string;
+  readonly runs: readonly RunRecord[]; // 由旧到新，每条带 prevHash 与 recordHash
+  readonly headHash: string | null;    // 最新一条归档运行记录的 recordHash
+}
+```
+
+`append` 只在裁剪该批次的快照保存成功之后收到批次。若 `append` 抛出异常，该批次留在队列头部，并在下次快照成功提交时按顺序重试。外部接收端可以把批次送入只追加存储、把 `headHash` 发布到透明日志，或用保存在宿主之外的密钥对批次头签名；内核把接收端视为可信锚点，存储格式由接收端自行决定。
+
+校验时从锚点向内回溯历史：用 `verifyRunChain(batch.runs, previousBatch.headHash ?? null)` 逐批校验归档批次，再用 `verifyRunChain(snapshot.runs, lastArchivedBatch.headHash ?? null)` 校验快照中保留的窗口。
 
 ## 提案完整性摘要
 
@@ -87,7 +114,7 @@ interface KernelSnapshot {
 
 ## 幂等
 
-- 幂等记录以 `(principalId, idempotencyKey)` 为键，并与 `runs` 一同按 `policy.maxRetainedRuns` 裁剪。
+- 幂等记录以 `(principalId, idempotencyKey)` 为键，按 `policy.maxRetainedIdempotencyKeys` 独立裁剪，与运行记录窗口无关。
 - 每条记录保存事件载荷的指纹。
 - 载荷相同 → `SILENT / DUPLICATE_IDEMPOTENCY_KEY`。
 - 同键不同载荷 → `BLOCKED / IDEMPOTENCY_KEY_CONFLICT`。

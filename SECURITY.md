@@ -25,6 +25,8 @@ Maintainers acknowledge reports and work with reporters on a coordinated disclos
 
 Operators running the kernel with an `integrityKey` should keep that key outside the snapshot file and rotate it with care, since it binds persisted proposal digests.
 
+The run hash chain is unkeyed SHA-256, so it reveals edits only against an anchor the writer cannot rewrite. The default local host in [`sluice-examples`](https://github.com/SteplessA/sluice-examples) keeps its run archive and generated `integrity.key` in the same data directory as the snapshot; to anchor runs off-host or under an external signature, implement `RunArchive` and pass it as `SluiceOptions.archive`. See [External anchoring](doc/architecture/persistence.md#external-anchoring).
+
 ## Local host disclosures
 
 Local hosts, the CLI and the Web console are not part of this package; they live in [`sluice-examples`](https://github.com/SteplessA/sluice-examples). The disclosures for that local host — the single-operator Web token, the generated integrity key and the persistence boundary — are documented in the `sluice-examples` README.

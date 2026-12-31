@@ -72,7 +72,7 @@ CapabilityProvider 适配器（local-todo 示例、sluice-examples 中的桥接�
 2. **指纹与幂等**（`fingerprint.ts`、`kernel.ts`）：对事件载荷计算指纹。同一 `(principalId, idempotencyKey)` 且载荷相同，返回 `SILENT / DUPLICATE_IDEMPOTENCY_KEY`；同键不同载荷返回 `BLOCKED / IDEMPOTENCY_KEY_CONFLICT`。
 3. **可信时间**（`kernel.ts`）：每个事件只读取一次内核自己的时钟；每日账本单调向前滚动；并按内核时间核对事件时间戳偏差。
 4. **处理器分发**（`action-handler.ts`、`decision-handler.ts`、`observation-handler.ts`、`delegation.ts`）：处理器在快照的可变草稿上工作。
-5. **提交、裁剪与归档**（`run-log.ts`、`chain.ts`、`kernel.ts`）：正常结果递增 `seq`、追加一条哈希链 `RunRecord`、按 `policy.maxRetainedRuns` 裁剪 `runs` 与 `idempotencyRecords`、保存快照，并在快照提交后将已提交的 `ArchivedRunBatch` 冲刷到 `RunArchive`。意图持久化失败则丢弃草稿并返回 `HANDOVER / INTENT_PERSISTENCE_FAILED`；执行期意外异常会将处于 `executing` 的提案转为脱敏 `uncertain` 并返回 `HANDOVER / INTERNAL_ERROR`。
+5. **提交、裁剪与归档**（`run-log.ts`、`chain.ts`、`kernel.ts`）：正常结果递增 `seq`、追加一条哈希链 `RunRecord`、按 `policy.maxRetainedRuns` 裁剪 `runs`、按 `policy.maxRetainedIdempotencyKeys` 裁剪 `idempotencyRecords`、保存快照，并在快照提交后将已提交的 `ArchivedRunBatch` 冲刷到 `RunArchive`。意图持久化失败则丢弃草稿并返回 `HANDOVER / INTENT_PERSISTENCE_FAILED`；执行期意外异常会将处于 `executing` 的提案转为脱敏 `uncertain` 并返回 `HANDOVER / INTERNAL_ERROR`。
 6. **返回**深冻结的 `RunRecord`（`ingest`）或 `{ record, output }`（`ingestWithOutput`）。只读查询的输出以冻结对象直接交给调用方，同时保持运行记录精简。
 
 ## 请求生命周期

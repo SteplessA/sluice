@@ -158,7 +158,8 @@ interface ActionPermit {
 - `maxProactiveNotificationsPerDay`：每个主体每个 UTC 日的主动通知次数（`INTERRUPTION_BUDGET_EXHAUSTED`）。
 - `quietHours`：`{ startHour, endHour, utcOffsetMinutes }` 或 `null`（`QUIET_HOURS`）。
 - `defaultProposalTtlMs`：默认确认窗口。
-- `maxRetainedRuns`：单份快照内保留的运行记录与幂等记录上限（`1..100_000` 的整数，默认 `10_000`）。
+- `maxRetainedRuns`：单份快照内保留的运行记录上限（`1..100_000` 的整数，默认 `10_000`）。
+- `maxRetainedIdempotencyKeys`：单份快照内保留的幂等记录上限（`1..100_000` 的整数，默认 `10_000`），与运行记录窗口独立设置。
 - 每个主体每日已送达的报告键（`DUPLICATE_REPORT`）。
 
 计数器单调向前滚动：进入新的 UTC 日会清空当日计数；较早的时间戳保持当前计数不变。

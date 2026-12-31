@@ -121,6 +121,8 @@ export function validateTodoRecord(raw: unknown): TodoRecord {
  */
 export class LocalTodoAdapter implements CapabilityProvider {
   readonly adapterId = ADAPTER_ID;
+  /** Updates and deletes compare the stored version with the kernel snapshot before writing. */
+  readonly versionGuarantee = { todo: 'native' } as const;
   private readonly todos = new Map<string, TodoRecord>();
   private readonly versions = new Map<string, number>();
   private readonly clock: () => string;

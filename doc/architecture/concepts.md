@@ -156,7 +156,8 @@ The ledger tracks daily budgets and retention policy:
 - `maxProactiveNotificationsPerDay` — proactive notifications per principal per UTC day (`INTERRUPTION_BUDGET_EXHAUSTED`).
 - `quietHours` — `{ startHour, endHour, utcOffsetMinutes }` or `null` (`QUIET_HOURS`).
 - `defaultProposalTtlMs` — default confirmation window.
-- `maxRetainedRuns` — retained run records and idempotency records per snapshot (integer in `1..100_000`, default `10_000`).
+- `maxRetainedRuns` — retained run records per snapshot (integer in `1..100_000`, default `10_000`).
+- `maxRetainedIdempotencyKeys` — retained idempotency records per snapshot (integer in `1..100_000`, default `10_000`), sized independently of the run window.
 - Delivered report keys per principal per day (`DUPLICATE_REPORT`).
 
 Counters roll forward monotonically: a new UTC day clears per-principal counters, and an older timestamp keeps the current counters intact.

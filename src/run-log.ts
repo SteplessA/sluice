@@ -47,22 +47,24 @@ export function buildRunRecord(
 /**
  * Enforces the active retention window after a run append. Runs that age out are
  * returned as a hash-linked batch for the archive seam; idempotency records keep
- * the same window so replays stay bounded with the run log.
+ * their own bounded window so replay protection and the run log are sized
+ * independently.
  */
 export function trimRetention(
   runs: RunRecord[],
   idempotencyRecords: IdempotencyRecord[],
-  cap: number,
+  runsCap: number,
+  idempotencyCap: number,
   trimmedAt: string,
 ): ArchivedRunBatch | null {
-  const overflow = runs.length - cap;
+  const overflow = runs.length - runsCap;
   let batch: ArchivedRunBatch | null = null;
   if (overflow > 0) {
     const trimmed = runs.splice(0, overflow);
     batch = cloneFrozen({ trimmedAt, runs: trimmed, headHash: lastRunHash(trimmed) });
   }
-  if (idempotencyRecords.length > cap) {
-    idempotencyRecords.splice(0, idempotencyRecords.length - cap);
+  if (idempotencyRecords.length > idempotencyCap) {
+    idempotencyRecords.splice(0, idempotencyRecords.length - idempotencyCap);
   }
   return batch;
 }

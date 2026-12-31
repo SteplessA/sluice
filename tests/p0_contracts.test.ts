@@ -1013,6 +1013,75 @@ describe('P0 retention, archive, hash chain and proposal redaction contracts', (
     expect(verifyRunChain(window, flaky.inner.listBatches().at(-1)!.headHash)).toBe(true);
   });
 
+  it('sizes the idempotency window independently of the retained run window', async () => {
+    const store = new MemorySnapshotStore();
+    await expect(Sluice.create({ policy: { maxRetainedIdempotencyKeys: 0 } })).rejects.toThrow(RangeError);
+    await expect(Sluice.create({ policy: { maxRetainedIdempotencyKeys: 100_001 } })).rejects.toThrow(RangeError);
+    await expect(Sluice.create({ policy: { maxRetainedIdempotencyKeys: 1.5 } })).rejects.toThrow(RangeError);
+    expect((await Sluice.create({ policy: { maxRetainedIdempotencyKeys: 1 } })).listManifests()).toEqual([]);
+
+    const kernel = await Sluice.create({
+      providers: [todoAdapter()],
+      clock: () => T0,
+      store,
+      policy: { maxRetainedRuns: 2, maxRetainedIdempotencyKeys: 5 },
+    });
+    const events: ActionRequestEvent[] = [];
+    for (let i = 0; i < 5; i += 1) {
+      const event = requestEvent({ adapterId: 'local-todo', actionName: 'todo.list', args: {}, principal: ALICE });
+      events.push(event);
+      expect((await kernel.ingest(event)).code).toBe('EXECUTED');
+    }
+    expect(kernel.getRunRecords(ALICE).map((r) => r.seq)).toEqual([4, 5]);
+    const persisted = (await store.load())!;
+    expect(persisted.runs).toHaveLength(2);
+    expect(persisted.idempotencyRecords.map((r) => r.key)).toEqual(events.map((e) => e.idempotencyKey));
+
+    const replay = await kernel.ingest(events[0]!);
+    expect(replay.terminal).toBe('SILENT');
+    expect(replay.code).toBe('DUPLICATE_IDEMPOTENCY_KEY');
+    const conflict = await kernel.ingest(
+      requestEvent({
+        adapterId: 'local-todo',
+        actionName: 'todo.complete',
+        args: { id: 'todo-1' },
+        principal: ALICE,
+        idempotencyKey: events[0]!.idempotencyKey,
+      }),
+    );
+    expect(conflict.terminal).toBe('BLOCKED');
+    expect(conflict.code).toBe('IDEMPOTENCY_KEY_CONFLICT');
+    expect(kernel.getRunRecords(ALICE).map((r) => r.seq)).toEqual([4, 5]);
+    expect((await store.load())!.idempotencyRecords).toHaveLength(5);
+  });
+
+  it('ages out idempotency records when the idempotency window is narrower than the run window', async () => {
+    const store = new MemorySnapshotStore();
+    const kernel = await Sluice.create({
+      providers: [todoAdapter()],
+      clock: () => T0,
+      store,
+      policy: { maxRetainedRuns: 5, maxRetainedIdempotencyKeys: 2 },
+    });
+    const events: ActionRequestEvent[] = [];
+    for (let i = 0; i < 4; i += 1) {
+      const event = requestEvent({ adapterId: 'local-todo', actionName: 'todo.list', args: {}, principal: ALICE });
+      events.push(event);
+      expect((await kernel.ingest(event)).code).toBe('EXECUTED');
+    }
+    expect(kernel.getRunRecords(ALICE).map((r) => r.seq)).toEqual([1, 2, 3, 4]);
+    const persisted = (await store.load())!;
+    expect(persisted.idempotencyRecords.map((r) => r.key)).toEqual(events.slice(2).map((e) => e.idempotencyKey));
+
+    const duplicate = await kernel.ingest(events[3]!);
+    expect(duplicate.terminal).toBe('SILENT');
+    expect(duplicate.code).toBe('DUPLICATE_IDEMPOTENCY_KEY');
+    const agedOut = await kernel.ingest(events[0]!);
+    expect(agedOut.terminal).toBe('COMMIT');
+    expect(agedOut.code).toBe('EXECUTED');
+    expect(agedOut.seq).toBe(5);
+  });
+
   it('validates schema version 3 snapshots including delegation rows and run hashes', async () => {
     const empty = createEmptySnapshot(T0);
     expect(validateSnapshot(empty)).toEqual(empty);

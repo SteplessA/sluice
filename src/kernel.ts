@@ -248,7 +248,13 @@ export class Sluice {
     const record = this.makeRecord(draft, event, partial.scope, partial.terminal, partial.code, partial.summary, partial);
     draft.runs.push(cloneFrozen(record));
     draft.revision = this.snap.revision + 1;
-    const batch = trimRetention(draft.runs, draft.idempotencyRecords, this.runtimeBase.policy.maxRetainedRuns, record.occurredAt);
+    const batch = trimRetention(
+      draft.runs,
+      draft.idempotencyRecords,
+      this.runtimeBase.policy.maxRetainedRuns,
+      this.runtimeBase.policy.maxRetainedIdempotencyKeys,
+      record.occurredAt,
+    );
     this.enqueueArchive(draft, batch);
     try {
       await this.store.save(draft);
@@ -284,7 +290,13 @@ export class Sluice {
     draft.runs.push(cloneFrozen(record));
     draft.idempotencyRecords.push({ principalId: event.principal.id, key: event.idempotencyKey, fingerprint });
     draft.revision = this.snap.revision + 1;
-    const batch = trimRetention(draft.runs, draft.idempotencyRecords, this.runtimeBase.policy.maxRetainedRuns, record.occurredAt);
+    const batch = trimRetention(
+      draft.runs,
+      draft.idempotencyRecords,
+      this.runtimeBase.policy.maxRetainedRuns,
+      this.runtimeBase.policy.maxRetainedIdempotencyKeys,
+      record.occurredAt,
+    );
     this.enqueueArchive(draft, batch);
     try {
       await this.store.save(draft);

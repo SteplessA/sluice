@@ -44,7 +44,7 @@ const kernel = await Sluice.create({
   archive: new MemoryRunArchive(),                               // optional RunArchive sink for aged-out runs
   providers: [todo],
   // clock: () => new Date().toISOString(),                       // optional; defaults to system clock
-  // policy: { maxActionsPerDay: 200, maxRetainedRuns: 10_000, quietHours: { startHour: 22, endHour: 8 } },
+  // policy: { maxActionsPerDay: 200, maxRetainedRuns: 10_000, maxRetainedIdempotencyKeys: 10_000, quietHours: { startHour: 22, endHour: 8 } },
   // integrityKey: process.env.KERNEL_INTEGRITY_KEY,              // optional HMAC key (16+ chars)
 });
 
@@ -107,7 +107,7 @@ The example timestamps lie in the past. The kernel rejects an `occurredAt` only 
 | `archive` | none | Optional `RunArchive` (`{ append(batch) }`) receiving hash-linked batches as runs age out |
 | `providers` | `[]` | Capability adapters registered at creation |
 | `clock` | `() => new Date().toISOString()` | Returns canonical UTC timestamps; read once per event |
-| `policy` | `DEFAULT_LEDGER_POLICY` | Partial overrides merged with defaults and validated (including `maxRetainedRuns` in `1..100_000`) |
+| `policy` | `DEFAULT_LEDGER_POLICY` | Partial overrides merged with defaults and validated (including `maxRetainedRuns` and `maxRetainedIdempotencyKeys` in `1..100_000`) |
 | `policyEvaluator` | `defaultPolicyEvaluator` | Synchronous `(ctx) => PolicyDecision` |
 | `integrityKey` | none | 16+ character secret enabling HMAC proposal digests |
 
