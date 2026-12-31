@@ -1,0 +1,94 @@
+# 持久化、完整性与恢复
+
+> 英文原文见 [`../../architecture/persistence.md`](../../architecture/persistence.md)。
+
+## 快照模型
+
+内核维护唯一一份可变快照（`KernelSnapshot`，结构版本 3）：
+
+```ts
+interface KernelSnapshot {
+  readonly schemaVersion: 3;
+  revision: number;                 // 每次成功提交恰好加 1
+  seq: number;                      // 运行记录序号
+  epochs: Record<string, number>;   // "<principalId>::<scope>" -> 轮次
+  entities: Record<string, EntitySnapshot>; // "<adapterId>::<entityType>::<entityId>"
+  proposals: Proposal[];
+  permits: ActionPermit[];
+  delegations: Delegation[];        // 所有者授出的限时委托
+  runs: RunRecord[];                // 受 policy.maxRetainedRuns 限制（硬上限 MAX_SNAPSHOT_RUNS = 100_000）
+  idempotencyRecords: IdempotencyRecord[];
+  ledger: LedgerCounters;
+}
+```
+
+`validateSnapshot` 在加载时对每个集合做深度校验：安全标识、时间戳、作用域、枚举值、摘要格式、委托行不变量（授予者与被授予者相异、作用域授权与动作标识规范、`expiresAt > issuedAt`、`delegationId` 唯一）、提案脱敏不变量、运行记录哈希格式（`prevHash` 为 `null` 或 64 位十六进制、`recordHash` 为 64 位十六进制）、幂等键对唯一、实体键对齐以及账本结构。任何一项不符都会抛出 `StorageCorruptionError`。
+
+## 存储实现
+
+| 实现 | 行为 |
+|---|---|
+| `MemorySnapshotStore` | 在内存中保存一份已校验快照，每次加载都返回全新拷贝。 |
+| `SingleFileJsonStore` | 崩溃安全的单文件 JSON 存储。 |
+
+`SingleFileJsonStore` 提供：
+
+1. **进程内排队**：写入逐条执行。
+2. **独占锁文件**（`<file>.lock`，以 `wx` 方式创建）：30 秒后视为过期锁，最多等待 3 秒。
+3. **版本递增校验**：写入的 `revision` 必须恰好比磁盘大 1；滞后的写入者收到 `StorageConflictError`。
+4. **原子替换**：写入临时文件、`fsync`、重命名覆盖目标（Windows 下带重试回退）、出错时清理临时文件，并尽力对目录执行 `fsync`。
+
+损坏的快照文件在磁盘上原样保留：加载时抛出 `StorageCorruptionError`，文件完整交给人工处理，恢复过程清晰可见、可以自主决定。
+
+## 两阶段持久化与恢复
+
+变更动作遵循「先写意图，再做动作」的顺序：
+
+1. 处理器准备草稿：预扣预算、签发许可；已批准的提案状态改为 `executing`。
+2. `persistIntent(draft)` 校验草稿、递增 `revision` 并保存。成功后内核将已落盘的快照作为当前视图，并把该版本号之前已提交的归档批次冲刷到归档接收端。
+3. 适配器执行动作。
+4. 最终保存：追加哈希链运行记录，并写入提案的最终状态，随后冲刷该版本号之前已提交的归档批次。
+
+存储故障或中断时的表现：
+
+| 失败位置 | 内核行为 |
+|---|---|
+| 意图保存失败（`INTENT_PERSISTENCE_FAILED`） | 丢弃草稿，外部软件保持原样，返回 `HANDOVER / INTENT_PERSISTENCE_FAILED`；稍后重试从上一份已提交快照开始。 |
+| 最终保存失败 | `ingest` 以 `StorageWriteError` 拒绝，并丢弃该版本尚未提交的归档批次。重启加载时，`recoverExecutingProposals` 将磁盘中处于 `executing` 的提案转为脱敏 `uncertain` 记录；后续对该提案的确认返回 `HANDOVER / PROPOSAL_ALREADY_RESOLVED`（状态为 `uncertain`），已消费的许可保证单次执行。 |
+| 执行期意外异常 | 错误收敛逻辑将处于 `executing` 的提案转为脱敏 `uncertain`，并返回带提案与实体引用的 `HANDOVER / INTERNAL_ERROR`。 |
+
+## 提案载荷脱敏
+
+提案仅在活跃期间保留确认所需的上下文（`args` 与 `beforeSnapshot`）：
+
+- 在 `pending` 或 `executing` 状态下，`redacted` 为 `false`，便于确认展示与乐观锁核验。
+- 一旦进入终态（`executed`、`rejected`、`expired`、`superseded`、`failed`、`uncertain`），`replaceProposal` 自动设置 `redacted: true`、`args: {}`、`beforeSnapshot: null`。
+- 审计字段（`id`、`principalId`、`adapterId`、`actionName`、`targetRef`、`proposalDigest`、`resolvedAt`、`resolvedBy`、`resolutionNote`）完整保留，`validateSnapshot` 在加载时校验这一不变量。
+
+## 留存窗口、归档接口与哈希链
+
+活跃快照保持有界大小，同时维持端到端的审计可核验性：
+
+- `LedgerPolicy.maxRetainedRuns`（`1..100_000` 的整数，默认 `10_000`）约束快照内保留的 `runs` 与 `idempotencyRecords` 条数。
+- 每条 `RunRecord` 携带 `prevHash` 与 `recordHash`（对运行记录主体加 `prevHash` 的规范 JSON 计算 `sha256Canonical`）。`verifyRunChain(runs, expectedPrevHash?)` 逐条重算链节，并按需将首条记录锚定到 `null`（完整日志）或上一归档批次的 `headHash`。
+- 超出留存窗口的运行记录由 `trimRetention` 打包成冻结的 `ArchivedRunBatch`（`{ trimmedAt, runs, headHash }`），与草稿的下一个 `revision` 绑定入队，仅在快照保存成功后才冲刷给 `SluiceOptions.archive.append(batch)`。
+- 若归档写入抛出异常，该批次保留在队列头部，在下次快照成功提交时按顺序重试。内置的 `MemoryRunArchive` 提供冻结的内存归档，支持 `listBatches()` 与 `listRuns()`。
+
+## 提案完整性摘要
+
+`computeProposalDigest` 对以下所有与安全相关的提案字段的规范 JSON 计算摘要：
+
+`proposalId, adapterId, actionName, manifestVersion, principalId, requesterRole, requesterScopes, scope, epoch, targetRef, expectedEntityVersion, args, reason, createdAt, expiresAt`
+
+- 默认：SHA-256（`sha256.ts` 为纯 TypeScript 实现，零运行时依赖）。
+- 配置 `integrityKey`（至少 16 个字符）：HMAC-SHA256，把摘要与内核密钥绑定。
+
+摘要保存在 `Proposal.proposalDigest`。人工确认时，`expectedDigest` 同时核对三件事：与人看到的摘要一致、与存储字段重算的摘要一致、与磁盘内容未被篡改一致。
+
+## 幂等
+
+- 幂等记录以 `(principalId, idempotencyKey)` 为键，并与 `runs` 一同按 `policy.maxRetainedRuns` 裁剪。
+- 每条记录保存事件载荷的指纹。
+- 载荷相同 → `SILENT / DUPLICATE_IDEMPOTENCY_KEY`。
+- 同键不同载荷 → `BLOCKED / IDEMPOTENCY_KEY_CONFLICT`。
+- 事件通过每个内核的写队列串行处理，并发的 `ingest` 调用按顺序逐个提交。

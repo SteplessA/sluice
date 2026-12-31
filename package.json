@@ -1,0 +1,77 @@
+{
+  "name": "@steplessa/sluice",
+  "version": "0.1.0",
+  "license": "Apache-2.0",
+  "description": "Sluice — a lean, zero-runtime-dependency action kernel that gates, executes and audits real-world actions for agents and automation.",
+  "homepage": "https://github.com/SteplessA/sluice#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/SteplessA/sluice.git"
+  },
+  "bugs": {
+    "url": "https://github.com/SteplessA/sluice/issues"
+  },
+  "keywords": [
+    "action-kernel",
+    "approval-gate",
+    "audit-trail",
+    "human-in-the-loop",
+    "policy-evaluation",
+    "zero-dependencies",
+    "sluice"
+  ],
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    },
+    "./adapters/file_store": {
+      "types": "./dist/adapters/file_store.d.ts",
+      "import": "./dist/adapters/file_store.js"
+    },
+    "./adapters/reminder_window": {
+      "types": "./dist/adapters/reminder_window.d.ts",
+      "import": "./dist/adapters/reminder_window.js"
+    },
+    "./adapters/todo_adapter": {
+      "types": "./dist/adapters/todo_adapter.d.ts",
+      "import": "./dist/adapters/todo_adapter.js"
+    }
+  },
+  "files": [
+    "dist",
+    "LICENSE",
+    "README.md",
+    "CONSTITUTION.md",
+    "CONTRIBUTING.md",
+    "SECURITY.md",
+    "doc/README.md",
+    "doc/architecture",
+    "doc/guides",
+    "doc/reference",
+    "doc/zh/README.md",
+    "doc/zh/architecture",
+    "doc/zh/guides",
+    "doc/zh/overview",
+    "doc/zh/reference"
+  ],
+  "packageManager": "pnpm@11.21.0",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "typecheck:tests": "tsc --noEmit -p tsconfig.test.json",
+    "build": "tsc -p tsconfig.json",
+    "test": "vitest run",
+    "verify": "pnpm typecheck && pnpm typecheck:tests && pnpm build && pnpm test"
+  },
+  "devDependencies": {
+    "@types/node": "^22.15.0",
+    "typescript": "^5.9.3",
+    "vitest": "^3.2.4"
+  }
+}
