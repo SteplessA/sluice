@@ -179,17 +179,17 @@ export class Sluice {
   }
 
   private async saveIntermediate(draft: KernelSnapshot): Promise<void> {
-    const candidate = cloneSnapshot(draft);
-    candidate.revision = this.snap.revision + 1;
     try {
+      const candidate = cloneSnapshot(draft);
+      candidate.revision = this.snap.revision + 1;
       await this.store.save(candidate);
+      this.snap = cloneSnapshot(candidate);
+      await this.flushArchive(candidate.revision);
     } catch (err) {
       throw new StorageWriteError(`Write-ahead persistence failed: ${err instanceof Error ? err.message : String(err)}`, {
         cause: err,
       });
     }
-    this.snap = cloneSnapshot(candidate);
-    await this.flushArchive(candidate.revision);
   }
 
   private async processSerialized(event: KernelEvent): Promise<IngestResult> {
@@ -313,7 +313,7 @@ export class Sluice {
 
   private extractEventScope(event: KernelEvent): string {
     if (event.kind === 'action.request') {
-      return this.registry.getManifest(event.adapterId, event.actionName)?.defaultScope ?? `${event.adapterId}:${event.actionName}`;
+      return this.registry.getManifest(event.adapterId, event.actionName)?.defaultScope ?? 'global';
     }
     if (event.kind === 'proposal.decision') {
       return this.snap.proposals.find((p) => p.id === event.proposalId)?.scope ?? 'global';
@@ -322,7 +322,8 @@ export class Sluice {
     if (event.kind === 'delegation.revoke') {
       return delegationRunScope(this.snap.delegations.find((d) => d.delegationId === event.delegationId)?.scopes);
     }
-    return event.scope;
+    if (event.kind === 'observation') return event.scope;
+    return 'global';
   }
 
   private makeRecord(

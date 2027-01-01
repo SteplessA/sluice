@@ -45,6 +45,8 @@ export function eventFingerprint(event: KernelEvent): string {
   return sha256Hex(safeCanonical(eventPayload(event)));
 }
 
+const ENVELOPE_KEYS: ReadonlySet<string> = new Set(['eventId', 'idempotencyKey', 'occurredAt', 'source', 'principal']);
+
 function eventPayload(event: KernelEvent): Record<string, unknown> {
   switch (event.kind) {
     case 'action.request':
@@ -92,5 +94,12 @@ function eventPayload(event: KernelEvent): Record<string, unknown> {
         delegationId: event.delegationId,
         note: event.note ?? null,
       });
+    default: {
+      // Unknown kinds hash every payload field but drop per-delivery envelope metadata,
+      // so a retried delivery still matches the fingerprint bound to its idempotency key.
+      return Object.fromEntries(
+        Object.entries(event as unknown as Record<string, unknown>).filter(([key]) => !ENVELOPE_KEYS.has(key)),
+      );
+    }
   }
 }

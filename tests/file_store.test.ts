@@ -2,10 +2,26 @@ import { randomUUID } from 'node:crypto';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { mkdtemp, mkdir, readFile, readdir, rm, stat, unlink, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { join, resolve } from 'node:path';
+import { describe, expect, it, vi } from 'vitest';
 import { JsonRecordFile, type VersionedRecord } from '../src/adapters/file_store.js';
-import { StorageConflictError, StorageCorruptionError } from '../src/store.js';
+import { createEmptySnapshot } from '../src/snapshot.js';
+import { SingleFileJsonStore, StorageConflictError, StorageCorruptionError } from '../src/store.js';
+
+const busySlots = vi.hoisted(() => new Set<string>());
+
+// Removing a slot listed in `busySlots` reports a sharing violation, as it would while another
+// program holds the directory open; every other removal reaches the real filesystem.
+vi.mock('node:fs/promises', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:fs/promises')>();
+  return {
+    ...actual,
+    rm: async (path: Parameters<typeof actual.rm>[0], options?: Parameters<typeof actual.rm>[1]) => {
+      if (typeof path === 'string' && busySlots.has(resolve(path))) throw Object.assign(new Error('slot is busy'), { code: 'EBUSY' });
+      return actual.rm(path, options);
+    },
+  };
+});
 
 interface NoteRecord {
   readonly id: string;
@@ -35,6 +51,14 @@ async function withTempDir<T>(prefix: string, fn: (dir: string) => Promise<T>): 
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
+}
+
+function delay(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function isEnoent(err: unknown): boolean {
+  return err instanceof Error && 'code' in err && err.code === 'ENOENT';
 }
 
 describe('JsonRecordFile', () => {
@@ -201,6 +225,197 @@ describe('JsonRecordFile', () => {
     expect(source).not.toMatch(/unlink\([^)]*filePath[^)]*\)/);
     expect(source).not.toMatch(/unlink\(\s*to\s*\)/);
     expect(source).toContain('await renameWithRetry(tmpPath, this.filePath)');
+  });
+
+  it('SingleFileJsonStore replaces the snapshot file via a single atomic rename and releases through its own token slot', async () => {
+    const source = readFileSync(new URL('../src/store.ts', import.meta.url), 'utf8');
+    expect(source).not.toMatch(/unlink\(\s*to\s*\)/);
+    expect(source).toContain('await renameWithRetry(tmpPath, this.filePath)');
+    expect(source).toContain('if (!(await lock.held())) throw new StorageConflictError');
+
+    await withTempDir('sluice-snapshot-lock-', async (dir) => {
+      const filePath = join(dir, 'snapshot.json');
+      const lockDir = `${filePath}.lock.d`;
+      const staleSlot = join(lockDir, '1.foreign-token');
+      await mkdir(staleSlot, { recursive: true });
+      const stale = new Date(Date.now() - 60_000);
+      await utimes(staleSlot, stale, stale);
+      const store = new SingleFileJsonStore(filePath);
+      const snap = createEmptySnapshot('2026-01-10T09:00:00.000Z');
+      await store.save({ ...snap, revision: 1 });
+      await expect(stat(lockDir)).rejects.toMatchObject({ code: 'ENOENT' });
+      expect((await store.load())?.revision).toBe(1);
+    });
+  });
+
+  it('SingleFileJsonStore lets only one of two concurrent writers take over stale lease slots', async () => {
+    await withTempDir('sluice-snapshot-takeover-', async (dir) => {
+      const filePath = join(dir, 'snapshot.json');
+      const lockDir = `${filePath}.lock.d`;
+      const staleSlot = join(lockDir, '1.foreign-token');
+      await mkdir(staleSlot, { recursive: true });
+      const stale = new Date(Date.now() - 60_000);
+      await utimes(staleSlot, stale, stale);
+      const snap = createEmptySnapshot('2026-01-10T09:00:00.000Z');
+      const storeA = new SingleFileJsonStore(filePath);
+      const storeB = new SingleFileJsonStore(filePath);
+
+      const outcomes = await Promise.allSettled([
+        storeA.save({ ...snap, revision: 1 }),
+        storeB.save({ ...snap, revision: 1 }),
+      ]);
+
+      expect(outcomes.filter((outcome) => outcome.status === 'fulfilled')).toHaveLength(1);
+      const rejected = outcomes.find((outcome): outcome is PromiseRejectedResult => outcome.status === 'rejected');
+      expect(rejected?.reason).toBeInstanceOf(StorageConflictError);
+      await expect(stat(lockDir)).rejects.toMatchObject({ code: 'ENOENT' });
+      expect((await storeA.load())?.revision).toBe(1);
+    });
+  });
+
+  it('SingleFileJsonStore waits while a fresh lease slot exists and commits after it clears', async () => {
+    await withTempDir('sluice-snapshot-wait-', async (dir) => {
+      const filePath = join(dir, 'snapshot.json');
+      const lockDir = `${filePath}.lock.d`;
+      const staleSlot = join(lockDir, '1.foreign-token');
+      const liveSlot = join(lockDir, '2.live-token');
+      await mkdir(staleSlot, { recursive: true });
+      await mkdir(liveSlot, { recursive: true });
+      const stale = new Date(Date.now() - 60_000);
+      await utimes(staleSlot, stale, stale);
+      const store = new SingleFileJsonStore(filePath);
+      const snap = createEmptySnapshot('2026-01-10T09:00:00.000Z');
+
+      const releaser = setTimeout(() => {
+        void rm(liveSlot, { recursive: true, force: true }).catch(() => undefined);
+      }, 80);
+      try {
+        await store.save({ ...snap, revision: 1 });
+        await expect(stat(lockDir)).rejects.toMatchObject({ code: 'ENOENT' });
+        await expect(stat(staleSlot)).rejects.toMatchObject({ code: 'ENOENT' });
+      } finally {
+        clearTimeout(releaser);
+      }
+      expect((await store.load())?.revision).toBe(1);
+    });
+  });
+
+  it('SingleFileJsonStore respects a fresh legacy lock file, clears a stale one, and leaves foreign entries alone', async () => {
+    await withTempDir('sluice-snapshot-legacy-', async (dir) => {
+      const filePath = join(dir, 'snapshot.json');
+      const legacyPath = `${filePath}.lock`;
+      await writeFile(legacyPath, '12345:0:old-holder', 'utf8');
+      const store = new SingleFileJsonStore(filePath);
+      const snap = createEmptySnapshot('2026-01-10T09:00:00.000Z');
+
+      const releaser = setTimeout(() => {
+        void unlink(legacyPath).catch(() => undefined);
+      }, 80);
+      try {
+        await store.save({ ...snap, revision: 1 });
+      } finally {
+        clearTimeout(releaser);
+      }
+      expect((await store.load())?.revision).toBe(1);
+
+      await writeFile(legacyPath, '12345:0:old-holder', 'utf8');
+      const stale = new Date(Date.now() - 60_000);
+      await utimes(legacyPath, stale, stale);
+      const lockDir = `${filePath}.lock.d`;
+      await mkdir(lockDir, { recursive: true });
+      await writeFile(join(lockDir, 'notes.txt'), 'keep', 'utf8');
+      await mkdir(join(lockDir, '0.zero-gen'));
+      await store.save({ ...snap, revision: 2 });
+      expect((await readdir(lockDir)).sort()).toEqual(['0.zero-gen', 'notes.txt']);
+      expect(existsSync(legacyPath)).toBe(false);
+    });
+  });
+
+  it('SingleFileJsonStore reports a conflict when a fresh lease slot stays held past the wait window', async () => {
+    await withTempDir('sluice-snapshot-timeout-', async (dir) => {
+      const filePath = join(dir, 'snapshot.json');
+      const liveSlot = join(`${filePath}.lock.d`, '1.live-token');
+      await mkdir(liveSlot, { recursive: true });
+      const store = new SingleFileJsonStore(filePath);
+      const snap = createEmptySnapshot('2026-01-10T09:00:00.000Z');
+      await expect(store.save({ ...snap, revision: 1 })).rejects.toBeInstanceOf(StorageConflictError);
+      expect((await stat(liveSlot)).isDirectory()).toBe(true);
+    });
+  });
+
+  it('SingleFileJsonStore refuses to take over once the slot generation is exhausted', async () => {
+    await withTempDir('sluice-snapshot-gen-', async (dir) => {
+      const filePath = join(dir, 'snapshot.json');
+      const lockDir = `${filePath}.lock.d`;
+      const maxSlot = join(lockDir, '999999999999999.foreign-token');
+      await mkdir(maxSlot, { recursive: true });
+      const stale = new Date(Date.now() - 60_000);
+      await utimes(maxSlot, stale, stale);
+      const store = new SingleFileJsonStore(filePath);
+      const snap = createEmptySnapshot('2026-01-10T09:00:00.000Z');
+
+      await expect(store.save({ ...snap, revision: 1 })).rejects.toThrow(/generation exhausted/);
+      expect((await readdir(lockDir)).sort()).toEqual(['999999999999999.foreign-token']);
+      expect(existsSync(filePath)).toBe(false);
+    });
+  });
+
+  it('SingleFileJsonStore still honours a legacy lock file created during an active lease', async () => {
+    await withTempDir('sluice-snapshot-legacy-mid-', async (dir) => {
+      const filePath = join(dir, 'snapshot.json');
+      const legacyPath = `${filePath}.lock`;
+      const lockDir = `${filePath}.lock.d`;
+      const store = new SingleFileJsonStore(filePath);
+      const snap = createEmptySnapshot('2026-01-10T09:00:00.000Z');
+
+      const save = store.save({ ...snap, revision: 1 });
+      const start = Date.now();
+      while (Date.now() - start < 500) {
+        try {
+          if ((await readdir(lockDir)).length > 0) break;
+        } catch (err) {
+          if (!isEnoent(err)) throw err;
+        }
+        await delay(5);
+      }
+      await writeFile(legacyPath, '12345:0:late-legacy-holder', 'utf8');
+      await delay(150);
+      expect(existsSync(filePath)).toBe(false);
+
+      await unlink(legacyPath);
+      await expect(save).rejects.toBeInstanceOf(StorageConflictError);
+      expect(existsSync(filePath)).toBe(false);
+      await expect(store.save({ ...snap, revision: 1 })).resolves.toBeUndefined();
+      expect((await store.load())?.revision).toBe(1);
+      await expect(stat(lockDir)).rejects.toMatchObject({ code: 'ENOENT' });
+    });
+  });
+
+  it('SingleFileJsonStore stops a takeover with a conflict while a stale lease slot cannot be removed', async () => {
+    await withTempDir('sluice-snapshot-stuck-', async (dir) => {
+      const filePath = join(dir, 'snapshot.json');
+      const lockDir = `${filePath}.lock.d`;
+      const stuckSlot = join(lockDir, '1.foreign-token');
+      await mkdir(stuckSlot, { recursive: true });
+      const stale = new Date(Date.now() - 60_000);
+      await utimes(stuckSlot, stale, stale);
+      busySlots.add(resolve(stuckSlot));
+      try {
+        const store = new SingleFileJsonStore(filePath);
+        const snap = createEmptySnapshot('2026-01-10T09:00:00.000Z');
+
+        await expect(store.save({ ...snap, revision: 1 })).rejects.toThrow(/could not be cleared/);
+        expect(existsSync(filePath)).toBe(false);
+        expect(await readdir(lockDir)).toEqual(['1.foreign-token']);
+
+        busySlots.clear();
+        await expect(store.save({ ...snap, revision: 1 })).resolves.toBeUndefined();
+        expect((await store.load())?.revision).toBe(1);
+        await expect(stat(lockDir)).rejects.toMatchObject({ code: 'ENOENT' });
+      } finally {
+        busySlots.clear();
+      }
+    });
   });
 
   it('throws StorageCorruptionError naming the file path and preserves malformed bytes untouched', async () => {

@@ -668,4 +668,76 @@ describe('Sluice hardening contracts', () => {
     expect(stored.data.title).toBe('From caller');
     expect(Object.isFrozen(stored.data)).toBe(true);
   });
+
+  it('19. composite-key separators, prototype key names, and unknown event kinds stay bounded', async () => {
+    const todo = todoAdapter();
+    const store = new MemorySnapshotStore();
+    const kernel = await Sluice.create({
+      store,
+      providers: [todo],
+      clock: () => T0,
+      policy: { maxActionsPerDay: 0 },
+    });
+
+    const prototypePrincipal = { id: 'toLocaleString', role: 'owner', scopes: ['local:todo'] } as unknown as Principal;
+    await expect(
+      kernel.ingest(
+        requestEvent({ principal: prototypePrincipal, adapterId: 'local-todo', actionName: 'todo.rename', args: { id: 'todo-1', title: 'Denied' } }),
+      ),
+    ).rejects.toThrow(/Expected safe identifier for principal.id/);
+
+    const colonPrincipal: Principal = { id: 'u::v', role: 'owner', scopes: ['local:todo'] };
+    await expect(
+      kernel.ingest(
+        requestEvent({ principal: colonPrincipal, adapterId: 'local-todo', actionName: 'todo.rename', args: { id: 'todo-1', title: 'Denied' } }),
+      ),
+    ).rejects.toThrow(/Expected safe identifier for principal.id/);
+
+    const trailingColonPrincipal: Principal = { id: 'u:', role: 'owner', scopes: ['local:todo'] };
+    await expect(
+      kernel.ingest(
+        requestEvent({ principal: trailingColonPrincipal, adapterId: 'local-todo', actionName: 'todo.rename', args: { id: 'todo-1', title: 'Denied' } }),
+      ),
+    ).rejects.toThrow(/Expected safe identifier for principal.id/);
+
+    const denied = await kernel.ingest(
+      requestEvent({ adapterId: 'local-todo', actionName: 'todo.rename', args: { id: 'todo-1', title: 'Denied' } }),
+    );
+    expect(denied.terminal).toBe('HANDOVER');
+    expect(denied.code).toBe('ACTION_BUDGET_EXHAUSTED');
+
+    const unknownAction = await kernel.ingest(
+      requestEvent({ adapterId: 'a/b', actionName: 'unknown', args: {} }),
+    );
+    expect(unknownAction.terminal).toBe('BLOCKED');
+    expect(unknownAction.code).toBe('UNKNOWN_ACTION');
+    expect(unknownAction.scope).toBe('global');
+
+    const unknownEvent = (eventId: string, data: Record<string, unknown>): ActionRequestEvent =>
+      ({
+        ...requestEvent({ adapterId: 'local-todo', actionName: 'todo.rename', idempotencyKey: 'custom-key', args: {} }),
+        eventId,
+        kind: 'custom.foo',
+        data,
+      }) as unknown as ActionRequestEvent;
+
+    const unknownFirst = await kernel.ingest(unknownEvent('evt_custom_1', { a: 1 }));
+    expect(unknownFirst.terminal).toBe('BLOCKED');
+    expect(unknownFirst.code).toBe('UNKNOWN_EVENT_KIND');
+
+    // A retried delivery differs only in envelope metadata, so it stays a duplicate.
+    const unknownRetry = await kernel.ingest(unknownEvent('evt_custom_2', { a: 1 }));
+    expect(unknownRetry.terminal).toBe('SILENT');
+    expect(unknownRetry.code).toBe('DUPLICATE_IDEMPOTENCY_KEY');
+    expect(unknownRetry.scope).toBe('global');
+
+    // The same key and eventId with a different payload is a conflict.
+    const unknownConflict = await kernel.ingest(unknownEvent('evt_custom_1', { a: 2 }));
+    expect(unknownConflict.terminal).toBe('BLOCKED');
+    expect(unknownConflict.code).toBe('IDEMPOTENCY_KEY_CONFLICT');
+
+    const persisted = await store.load();
+    expect(persisted).not.toBeNull();
+    expect(() => validateSnapshot(persisted)).not.toThrow();
+  });
 });

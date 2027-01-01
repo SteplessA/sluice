@@ -8,6 +8,7 @@
 |---|---|---|
 | 概览 | [overview/constitution.md](overview/constitution.md) | 产品宪章：愿景、依赖方向、核心概念、设计原则、路线图 |
 | 概览 | [overview/philosophy.md](overview/philosophy.md) | 设计理念：外部软件掌握事实、内核只做管家、开放扩展 |
+| 概览 | [overview/vision.md](overview/vision.md) | 愿景与边界：价值起点、四条价值约束、边界定理、治理与委托、设计审查清单 |
 | 架构 | [architecture/overview.md](architecture/overview.md) | 架构总览：模块地图、事件流水线、直行路径与确认路径 |
 | 架构 | [architecture/concepts.md](architecture/concepts.md) | 核心概念：主体、委托、实体快照、动作清单、提案、许可、账本、观察、哈希链运行记录、五终态 |
 | 架构 | [architecture/persistence.md](architecture/persistence.md) | 持久化：v3 快照、存储、先写意图、恢复、提案脱敏、留存窗口与归档哈希链 |

@@ -285,7 +285,7 @@ export interface RunRecord {
   readonly evidenceIds: readonly string[];
   /** Hash of the previous run in the audit chain; null for the first run of a snapshot. */
   readonly prevHash: string | null;
-  /** SHA-256 (or HMAC-SHA256 with integrityKey) over the run body plus prevHash. */
+  /** Unkeyed SHA-256 over the run body plus prevHash. */
   readonly recordHash: string;
 }
 

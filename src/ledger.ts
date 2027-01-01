@@ -28,6 +28,10 @@ export interface LedgerCounters {
   byPrincipal: Record<string, PrincipalLedger>;
 }
 
+function principalCounters(counters: LedgerCounters, pid: string): PrincipalLedger {
+  return Object.hasOwn(counters.byPrincipal, pid) ? counters.byPrincipal[pid]! : emptyPrincipalLedger();
+}
+
 export const DEFAULT_LEDGER_POLICY: LedgerPolicy = cloneFrozen({
   maxActionsPerDay: 200,
   maxProactiveNotificationsPerDay: 10,
@@ -157,7 +161,7 @@ export function reserveActionBudget(
 ): { ok: true; next: LedgerCounters } | { ok: false; code: string; reason: string } {
   const pid = assertSafeId(principalId, 'principalId');
   const normalized = normalizeCounters(counters, nowIso);
-  const current = normalized.byPrincipal[pid] ?? emptyPrincipalLedger();
+  const current = principalCounters(normalized, pid);
   if (current.actionsCharged >= policy.maxActionsPerDay) {
     return {
       ok: false,
@@ -189,7 +193,7 @@ export function checkProactiveInterruption(
 ): { allow: true; next: LedgerCounters } | { allow: false; code: string; reason: string } {
   const pid = assertSafeId(principalId, 'principalId');
   const normalized = normalizeCounters(counters, nowIso);
-  const current = normalized.byPrincipal[pid] ?? emptyPrincipalLedger();
+  const current = principalCounters(normalized, pid);
 
   if (isWithinQuietHours(nowIso, policy.quietHours)) {
     return {

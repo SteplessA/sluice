@@ -1,6 +1,6 @@
 # sluice
 
-A lean, zero-runtime-dependency, Apache-2.0 licensed **real-world action kernel**. It is decoupled from chat platforms and business domains, connecting agents, sensors and automation to external software through small capability adapters.
+A lean, zero-runtime-dependency, AGPL-3.0-only licensed **real-world action kernel**. It is decoupled from chat platforms and business domains, connecting agents, sensors and automation to external software through small capability adapters.
 
 > Development documentation is written in English for precision. Chinese developer documentation lives under [`doc/zh/`](doc/zh/README.md), organized by category.
 
@@ -35,7 +35,7 @@ Demos, host entry points (CLI, loopback Web console, timers), the adapter bridge
 
 | Path | Responsibility |
 |---|---|
-| `LICENSE` | Apache-2.0 open-source license |
+| `LICENSE` | GNU Affero General Public License v3.0 (AGPL-3.0-only) |
 | `CONSTITUTION.md` | One-page product constitution and core architectural principles |
 | `CONTRIBUTING.md` | Contribution workflow, coding boundaries and verification checks |
 | `SECURITY.md` | Threat model, security guarantees and disclosure guidance |

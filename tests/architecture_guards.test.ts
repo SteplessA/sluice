@@ -96,7 +96,7 @@ const PHASE1_CORE_FILES = [
 
 /** LF-normalized SHA-256 baseline digests for the kernel core. */
 const CORE_BASELINE_SHA256: Readonly<Record<string, string>> = {
-  'action-handler.ts': 'd9e0b23de75e6b219c69b5b9a1cb0ad23281ee2575e7b3ff5f8354626afcee68',
+  'action-handler.ts': 'd548e1ebadbc41fc21c13be7f58175b44f8f933acbab42b4dc0da8cf4cb538c4',
   'authority.ts': '6142468333e86a164d8ba9c74123417d5750b0f1ab165d57271910bc9b7ee3f5',
   'chain.ts': '82eb0c07c0b308b7447cd95ab5592166021c92a50a1542a97f0c68c210a388c5',
   'decision-handler.ts': '70818650dbb328363597e75be08bd3ab89d672be67c74515cdc996fc7ab2a59f',
@@ -104,23 +104,23 @@ const CORE_BASELINE_SHA256: Readonly<Record<string, string>> = {
   'events.ts': '1703a0fce641ea72f7e517d2a25aed74b7c99e9e7f240a3f92767936d631b517',
   'execution-approval.ts': '9f3316bd93b16d5e2ce0475e22c402605b51c6a06508418818d9a75007f33b0d',
   'execution.ts': 'a07dd618900ebb3af879aa40a2465a1f35c8f078e35b857ceaa2c130887b6a41',
-  'fingerprint.ts': 'e2c3ce93847a6a00c8b0eb2719803a2359c15c7d43fe48f1167c1af1a8636a50',
+  'fingerprint.ts': '66e5a0ed436fe1903f65adcf3be0426edb915e3377e8b12f5c070c9bfa5aeab7',
   'index.ts': '8f94cbe985a980f0489894bc5bbe1eedeaffcdd365d42b56e39fbcd31e6f96cb',
-  'ir.ts': '2c244435d754f00775a46c703f20c7a50982d1a49a5d8bde8c376881cf9fe475',
-  'kernel.ts': 'dc41580c3cd4b1bad2efa74c215e83edfe380a6f1069185e45b0296da3d233a4',
-  'ledger.ts': '3c3366f5df2c2efa8de678c4fcdd5376c5e02972fd742cf172cb622435e95b64',
+  'ir.ts': 'aad7610cf23e82e0803d252416d20beed0f208ff68486cfcdfd0724263ee3196',
+  'kernel.ts': '6ea4ba4aacb5f768e31b31ae9e88851d931529e5067b3e7c1ee4b7793b7588ac',
+  'ledger.ts': 'cfaa8fd9b93a76071ffcb88c2458d9c62610decab6b971978cc0f7411a9fa14f',
   'live-read.ts': '4ff2234e63933866aa90ba0f258a698b313c1c63c2c005ba9695570aadc1a1cb',
   'manifest.ts': 'e592b08f3940b93325596928cc4e3e7a60a7889155585fed56e5b698740cd21e',
   'observation-handler.ts': '172f0e4a94190bb6f1ee661992a02f1594bc3b75506ef65ac9543cf1ad91adf1',
-  'param-spec.ts': '7397333bd89a52626b079c65c82d72d01092b5a6c0a52847ae5884188ec50ce8',
+  'param-spec.ts': '276c769ea2c8d838310709e23eb507814c0fdc839315525ac9eb7566794dfa2b',
   'policy.ts': '69b23412305853d9c73d780268937d774054286262a1709529b0204413f72c2d',
   'run-log.ts': '6049545b7ee20b31e9e7a101cace34ddd64ca0d8919641a98facf0b95b5db03e',
   'runtime.ts': 'e556b388eb8635c561ffeb96c50adaaa582f23971a4c4131036e8029d8f7c46e',
   'sha256.ts': 'f67f11a9375921af5c6449a22ef1810a95f13487d8f1d3ddb2297e89942aae52',
   'snapshot-checks.ts': 'a3df80cd05444609e48f87c9a46a55f69ab5fe15385a691d7b7ebf777f67a121',
   'snapshot.ts': '84886e8205568e9bf884cd02dc7ea93a93c13d4d126344c5778129c075eae19f',
-  'store.ts': '2e6a77103d76ddefb437a52919b0cd56f7cfe7af7d67c2516640a96b41a6a7d0',
-  'values.ts': 'a3e5faed84633fa7a3734e1eebd6892cc24b034d4f82d34a6fe0a7a3b7ffe71f',
+  'store.ts': '318b0c6055a9d6f89bc2ffe8f586b4529046c753e33ea8cb8122d2bd8b2664a0',
+  'values.ts': '2ab92b4be7b2587218514885f84ce8e0092a10ab3d60df501d6dcefb2f701549',
 };
 
 /** Node runtime access is scoped to persistence, the kernel entry module and the file-backed sample adapters. */

@@ -1,7 +1,7 @@
 {
   "name": "@steplessa/sluice",
   "version": "0.1.0",
-  "license": "Apache-2.0",
+  "license": "AGPL-3.0-only",
   "description": "Sluice — a lean, zero-runtime-dependency action kernel that gates, executes and audits real-world actions for agents and automation.",
   "homepage": "https://github.com/SteplessA/sluice#readme",
   "repository": {

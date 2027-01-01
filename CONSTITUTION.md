@@ -32,7 +32,7 @@ External Software Adapters (local todo / schedules / calendars / devices / servi
 ## 3. Core Architectural Principles
 
 1. **Working paths first**: every module plugs directly into the main loop and has end-to-end tests, keeping the codebase lean and purposeful.
-2. **Symmetric rigor on both ends**: inputs pass strict schema validation (undeclared fields and reserved keys return explicit `BLOCKED` records), and persisted schema v3 snapshots pass deep validation on load. Corruption surfaces as `StorageCorruptionError` so recovery stays visible and intentional.
+2. **Symmetric rigor on both ends**: declared action arguments reject undeclared fields and reserved keys with explicit `BLOCKED` records, malformed event envelopes are rejected before ingest, and persisted schema v3 snapshots pass deep validation on load. Corruption surfaces as `StorageCorruptionError` so recovery stays visible and intentional.
 3. **Immutable by default**: everything returned to callers or handed to adapters is a deep-frozen copy, so kernel state stays consistent regardless of external mutations.
 4. **Durability before effects**: write-ahead intent persistence records the permit and `executing` status before external effects begin. A crash between intent and outcome recovers cleanly on restart as a redacted `uncertain` proposal surfaced via `HANDOVER`, while the consumed permit keeps execution single-shot.
 5. **Compact modules**: each core source file stays within a clear line budget, keeping responsibilities focused and readable.

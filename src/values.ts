@@ -1,16 +1,13 @@
 import { sha256Hex } from './sha256.js';
 import type { EntityRef, EntitySnapshot } from './ir.js';
 
-export const RESERVED_OBJECT_KEYS: ReadonlySet<string> = new Set([
-  '__proto__',
-  'constructor',
-  'prototype',
-  'toString',
-  'valueOf',
-  'hasOwnProperty',
-]);
+// Every Object.prototype member name is reserved so plain-object lookups only ever read own properties;
+// 'prototype' stays reserved alongside them because it is commonly probed in prototype-pollution inputs.
+export const RESERVED_OBJECT_KEYS: ReadonlySet<string> = new Set([...Object.getOwnPropertyNames(Object.prototype), 'prototype']);
 
-const SAFE_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:@/-]{0,127}$/;
+// '::' separates composite keys and ':' never ends an identifier, so composite keys split back unambiguously;
+// single colons inside an identifier stay valid for keys such as "env:<adapter>:<type>:v1:<digest>:quiet".
+const SAFE_ID_PATTERN = /^(?!.*::)(?!.*:$)[A-Za-z0-9][A-Za-z0-9._:@/-]{0,127}$/;
 const ISO_UTC_PATTERN = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/;
 const SCOPE_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}(?::[A-Za-z0-9][A-Za-z0-9._-]{0,63})*$/;
 const SCOPE_GRANT_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}(?::[A-Za-z0-9][A-Za-z0-9._-]{0,63})*:\*$/;

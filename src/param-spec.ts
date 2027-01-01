@@ -171,7 +171,7 @@ export function validateField(name: string, spec: ParamFieldSpec, val: unknown):
       if (RESERVED_OBJECT_KEYS.has(key)) {
         throw new ArgValidationError('RESERVED_ARG_KEY', `Reserved object key is not accepted: ${key}`);
       }
-      const fieldSpec = spec.fields[key];
+      const fieldSpec = Object.hasOwn(spec.fields, key) ? spec.fields[key] : undefined;
       if (!fieldSpec) {
         throw new ArgValidationError('UNEXPECTED_ARG', `Undeclared field "${key}" in argument "${name}"`);
       }

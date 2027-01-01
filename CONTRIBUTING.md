@@ -1,6 +1,6 @@
 # Contributing to sluice
 
-Thank you for helping build a safe, general foundation for connecting agents to real-world software. This project is licensed under [Apache-2.0](LICENSE); contributions are offered under the same license.
+Thank you for helping build a safe, general foundation for connecting agents to real-world software. This project is licensed under [AGPL-3.0-only](LICENSE); contributions are offered under the same license.
 
 ## Development workflow
 

@@ -22,13 +22,12 @@ export async function handleActionRequest(
   draft: KernelSnapshot,
   event: Extract<KernelEvent, { kind: 'action.request' }>,
 ): Promise<PartialRecord> {
-  const fallbackScope = `${event.adapterId}:${event.actionName}`;
   const now = runtime.now;
   let delegationId: string | null = null;
   const manifest = runtime.registry.getManifest(event.adapterId, event.actionName);
   const capability = runtime.registry.getProvider(event.adapterId);
   if (!manifest || !capability) {
-    return result(fallbackScope, 'BLOCKED', 'UNKNOWN_ACTION', `Unknown action ${event.adapterId}.${event.actionName}`);
+    return result('global', 'BLOCKED', 'UNKNOWN_ACTION', `Unknown action ${event.adapterId}.${event.actionName}`);
   }
 
   const scope = manifest.defaultScope;
