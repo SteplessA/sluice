@@ -75,6 +75,7 @@ const PHASE1_CORE_FILES = [
   'events.ts',
   'execution-approval.ts',
   'execution.ts',
+  'file-io.ts',
   'fingerprint.ts',
   'index.ts',
   'ir.ts',
@@ -96,14 +97,15 @@ const PHASE1_CORE_FILES = [
 
 /** LF-normalized SHA-256 baseline digests for the kernel core. */
 const CORE_BASELINE_SHA256: Readonly<Record<string, string>> = {
-  'action-handler.ts': 'd548e1ebadbc41fc21c13be7f58175b44f8f933acbab42b4dc0da8cf4cb538c4',
+  'action-handler.ts': 'c0387269cbfb10c13710fd554f4a10301574423bcf1d7a7292f40d3bba01b431',
   'authority.ts': '6142468333e86a164d8ba9c74123417d5750b0f1ab165d57271910bc9b7ee3f5',
   'chain.ts': '82eb0c07c0b308b7447cd95ab5592166021c92a50a1542a97f0c68c210a388c5',
-  'decision-handler.ts': '70818650dbb328363597e75be08bd3ab89d672be67c74515cdc996fc7ab2a59f',
-  'delegation.ts': 'e207180a2b667796e03c8f2b92007e19a14fb91c339d39e5cc5332f0b0dd134c',
+  'decision-handler.ts': '768b6eb0988d5081766a94671b152d9a133a329def2f8945e6804b2e5f7eca1a',
+  'delegation.ts': '54adc36b603bd3aca9c9a7c754abf9e0a882d300eb4aded2dba0ed7e2f5516a7',
   'events.ts': '1703a0fce641ea72f7e517d2a25aed74b7c99e9e7f240a3f92767936d631b517',
-  'execution-approval.ts': '9f3316bd93b16d5e2ce0475e22c402605b51c6a06508418818d9a75007f33b0d',
+  'execution-approval.ts': 'af0188c1a92dc9cf41a18a369150e91b217cc596ab6dd3a8c1d3548ef2488999',
   'execution.ts': 'a07dd618900ebb3af879aa40a2465a1f35c8f078e35b857ceaa2c130887b6a41',
+  'file-io.ts': 'b158c75f7a535c638c1aca42d51e627ca3fe623e2e54b66635e9bd85c7c67adb',
   'fingerprint.ts': '66e5a0ed436fe1903f65adcf3be0426edb915e3377e8b12f5c070c9bfa5aeab7',
   'index.ts': '8f94cbe985a980f0489894bc5bbe1eedeaffcdd365d42b56e39fbcd31e6f96cb',
   'ir.ts': 'aad7610cf23e82e0803d252416d20beed0f208ff68486cfcdfd0724263ee3196',
@@ -111,7 +113,7 @@ const CORE_BASELINE_SHA256: Readonly<Record<string, string>> = {
   'ledger.ts': 'cfaa8fd9b93a76071ffcb88c2458d9c62610decab6b971978cc0f7411a9fa14f',
   'live-read.ts': '4ff2234e63933866aa90ba0f258a698b313c1c63c2c005ba9695570aadc1a1cb',
   'manifest.ts': 'e592b08f3940b93325596928cc4e3e7a60a7889155585fed56e5b698740cd21e',
-  'observation-handler.ts': '172f0e4a94190bb6f1ee661992a02f1594bc3b75506ef65ac9543cf1ad91adf1',
+  'observation-handler.ts': '2e046e692b3f91e9d47538b2fe9e902e7e8d8fda7a6f3de5dcc43326a1f24463',
   'param-spec.ts': '276c769ea2c8d838310709e23eb507814c0fdc839315525ac9eb7566794dfa2b',
   'policy.ts': '69b23412305853d9c73d780268937d774054286262a1709529b0204413f72c2d',
   'run-log.ts': '6049545b7ee20b31e9e7a101cace34ddd64ca0d8919641a98facf0b95b5db03e',
@@ -119,19 +121,20 @@ const CORE_BASELINE_SHA256: Readonly<Record<string, string>> = {
   'sha256.ts': 'f67f11a9375921af5c6449a22ef1810a95f13487d8f1d3ddb2297e89942aae52',
   'snapshot-checks.ts': 'a3df80cd05444609e48f87c9a46a55f69ab5fe15385a691d7b7ebf777f67a121',
   'snapshot.ts': '84886e8205568e9bf884cd02dc7ea93a93c13d4d126344c5778129c075eae19f',
-  'store.ts': '318b0c6055a9d6f89bc2ffe8f586b4529046c753e33ea8cb8122d2bd8b2664a0',
+  'store.ts': '6eb17f848f6da8c841823f4590c880548b0e7f218dbdb8b7405188916cf2a8cb',
   'values.ts': '2ab92b4be7b2587218514885f84ce8e0092a10ab3d60df501d6dcefb2f701549',
 };
 
 /** Node runtime access is scoped to persistence, the kernel entry module and the file-backed sample adapters. */
 const NODE_ALLOWLIST: Readonly<Record<string, readonly string[]>> = {
   'store.ts': ['node:fs/promises', 'node:crypto', 'node:path'],
+  'file-io.ts': ['node:fs/promises', 'node:crypto', 'node:path'],
   'kernel.ts': ['node:crypto'],
   'adapters/file_store.ts': ['node:crypto', 'node:fs/promises', 'node:path'],
   'adapters/reminder_window.ts': ['node:crypto'],
 };
 
-/** Files that may touch process-level Node globals. */
+/** Files that may touch process-level Node globals: the snapshot store names its temp files with the process id. */
 const PROCESS_FILES = ['store.ts'];
 
 const MAX_SOURCE_LINES = 350;
@@ -287,7 +290,7 @@ describe('architecture invariants', () => {
     expect(CORE_FILES.every((file) => !PLUGIN_FILES.includes(file))).toBe(true);
   });
 
-  it('pins the 25 kernel core files and their LF-normalized SHA-256 baseline', () => {
+  it('pins the 26 kernel core files and their LF-normalized SHA-256 baseline', () => {
     expect(CORE_FILES).toEqual(PHASE1_CORE_FILES);
     expect(Object.keys(CORE_BASELINE_SHA256)).toEqual(PHASE1_CORE_FILES);
     for (const file of PHASE1_CORE_FILES) {

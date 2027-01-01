@@ -131,7 +131,8 @@ export async function handleProposalDecision(
     return result(scope, 'BLOCKED', 'ROLE_DENIED', authz, ids);
   }
 
-  const read = await readLiveEntity(capability, targetRef, event.principal);
+  const requester = requesterPrincipal(proposal);
+  const read = await readLiveEntity(capability, targetRef, requester);
   if (read.kind === 'error') {
     return result(scope, 'HANDOVER', 'UPSTREAM_READ_FAILED', `Pre-commit read failed: ${read.message}`, ids);
   }
@@ -140,7 +141,6 @@ export async function handleProposalDecision(
   }
   const liveEntity = read.snapshot;
   const isCreate = manifest.targetEntity?.mode === 'create';
-  const requester = requesterPrincipal(proposal);
   let delegationId: string | null = null;
 
   if (isCreate && liveEntity) {

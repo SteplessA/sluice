@@ -6,7 +6,7 @@
 
 ## 源码分类
 
-`src/**/*.ts` 的每个文件都归为内核核心或示例插件，二者必居其一。内核核心是由基线摘要钉住的 25 个模块，包含 `index.ts` 与 `kernel.ts`。其余模块是 `src/adapters/` 下的三个示例适配器——`file_store.ts`、`reminder_window.ts` 与 `todo_adapter.ts`——列在 `PLUGIN_FILES` 中。
+`src/**/*.ts` 的每个文件都归为内核核心或示例插件，二者必居其一。内核核心是由基线摘要钉住的 26 个模块，包含 `index.ts` 与 `kernel.ts`。其余模块是 `src/adapters/` 下的三个示例适配器——`file_store.ts`、`reminder_window.ts` 与 `todo_adapter.ts`——列在 `PLUGIN_FILES` 中。
 
 ## 词汇边界
 
@@ -20,11 +20,12 @@
 ## 依赖方向
 
 - 核心文件只引用 `src/` 内的其他核心文件；守卫会把相对 `.js` 引用解析到对应的 `.ts` 源码，并确认核心文件始终只引用核心模块。
-- `src/` 内的引用要么是相对路径，要么是白名单内的 `node:` 内置模块，每个模块可用的内置模块都登记在守卫的 `NODE_ALLOWLIST` 表中。内核核心自身的运行时访问只限于两个文件：
+- `src/` 内的引用要么是相对路径，要么是白名单内的 `node:` 内置模块，每个模块可用的内置模块都登记在守卫的 `NODE_ALLOWLIST` 表中。内核核心自身的运行时访问只限于三个文件：
 
 | 文件 | 白名单 Node 内置模块 |
 |---|---|
 | `store.ts` | `node:fs/promises`、`node:crypto`、`node:path` |
+| `file-io.ts` | `node:fs/promises`、`node:crypto`、`node:path` |
 | `kernel.ts` | `node:crypto` |
 
   示例适配器只声明各自用到的内置模块：`file_store.ts` 使用 `node:fs/promises`、`node:crypto` 与 `node:path`，`reminder_window.ts` 使用 `node:crypto`，`todo_adapter.ts` 不需要任何 Node 内置模块。宿主、命令行、Web 控制台、适配器桥接与桥接参考适配器位于 [`sluice-examples`](https://github.com/SteplessA/sluice-examples)。

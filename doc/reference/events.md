@@ -34,7 +34,7 @@ Before processing, the kernel detaches the caller's object into a fresh deep-fro
 - `args` passes strict manifest validation, returning `BLOCKED` with one of `INVALID_ARGS`, `RESERVED_ARG_KEY`, `UNEXPECTED_ARG`, `MISSING_ARG`, `INVALID_ARG_TYPE`, `ARG_OUT_OF_RANGE`, `ARG_NOT_IN_ENUM`, `INVALID_TARGET_ID`.
 - The target entity is read live:
   - When `targetEntity.mode === 'create'`: an already-present entity returns `BLOCKED / ENTITY_ALREADY_EXISTS`.
-  - When targeting an existing entity (`mode` omitted or `'existing'`): absent target for a mutation → `BLOCKED / ENTITY_NOT_FOUND`; wrong owner without an active delegation → `BLOCKED / ENTITY_OWNER_MISMATCH`; read errors → `HANDOVER / UPSTREAM_READ_FAILED` or `UPSTREAM_READ_INVALID`.
+  - When targeting an existing entity (`mode` omitted or `'existing'`): absent target for a mutation → `BLOCKED / ENTITY_NOT_FOUND`; entity scope differing from the manifest scope or uncovered by the principal's grants → `BLOCKED / SCOPE_DENIED`; wrong owner without an active delegation → `BLOCKED / ENTITY_OWNER_MISMATCH`; read errors → `HANDOVER / UPSTREAM_READ_FAILED` or `UPSTREAM_READ_INVALID`.
   - When a non-owner holds an active delegation covering the scope and `${adapterId}.${actionName}`, the run carries `delegationId` and the adapter receives `ActionExecutionContext.delegationId`.
 - `supersedePending: true` bumps the `(principal, scope)` epoch and supersedes older pending proposals from the same principal in that scope, only after the request itself passes validation and policy.
 - Policy outcome `deny` → `BLOCKED` with the evaluator's code. `require_approval` → `DEFERRED` with a new proposal, or `DEFERRED / PROPOSAL_ALREADY_PENDING` when an identical proposal is already pending (an expired proposal stays pending until a decision resolves it, so it can still absorb a duplicate request).
@@ -66,7 +66,7 @@ Processing order for a decision:
 7. Stored digest recomputed from proposal fields matches (`TAMPERED_PROPOSAL`, status becomes redacted `failed`) and equals `expectedDigest` (`DIGEST_MISMATCH`, proposal stays pending).
 8. Manifest still registered (`UNKNOWN_ACTION`); manifest version and default scope unchanged (`MANIFEST_VERSION_CHANGED` / `MANIFEST_SCOPE_CHANGED`, proposal superseded).
 9. Arguments re-validate; target reference re-derives identically (`TAMPERED_PROPOSAL`); requester role and scope still authorize (`ROLE_DENIED`).
-10. Live entity read: errors → `HANDOVER`; creation target already present → `ENTITY_ALREADY_EXISTS` (superseded); existing target scope, owner or version mismatch → `BLOCKED` (`SCOPE_DENIED`, `ENTITY_OWNER_MISMATCH`, `STALE_ENTITY_VERSION`); absent target → `TARGET_DELETED` (superseded) or `ENTITY_NOT_FOUND`. For non-owner requesters on another owner's entity, an active delegation is re-verified.
+10. Live entity read as the requester: errors → `HANDOVER`; creation target already present → `ENTITY_ALREADY_EXISTS` (superseded); existing target scope or owner mismatch → `BLOCKED` (`SCOPE_DENIED`, `ENTITY_OWNER_MISMATCH`); for mutating proposals, a version mismatch → `BLOCKED / STALE_ENTITY_VERSION` (superseded), while read-only proposals answer from the current live state; absent target → `TARGET_DELETED` (superseded) or `ENTITY_NOT_FOUND`. For non-owner requesters on another owner's entity, an active delegation is re-verified.
 11. No permit already issued for this proposal (`PERMIT_ALREADY_ISSUED`).
 12. Policy re-evaluated for the requester: `deny` → `BLOCKED` with the evaluator's code; `require_approval` when the manifest floor does not apply → `APPROVAL_INSUFFICIENT`.
 13. Read-only proposals execute directly (`COMMIT / PROPOSAL_EXECUTED`, no permit or budget, returning `output` via `ingestWithOutput`); the proposal becomes redacted `executed` with `resolutionNote` `'Read-only action answered'`.
@@ -93,8 +93,8 @@ Processing order for a decision:
 - Roles `owner`, `collaborator`, `system` contribute observations; `observer` returns `BLOCKED / ROLE_DENIED`.
 - Malformed fields → `BLOCKED / INVALID_OBSERVATION`, `INVALID_OBSERVATION_DATA`, `INVALID_VERSION`, `MISSING_EVIDENCE`.
 - Ownership and delegation: reporting for another owner requires `onBehalfOf === ownerId` and an active delegation covering the scope and `'observation'` (plus `'observation.notify'` when `proactiveNotify: true`); otherwise `ENTITY_OWNER_MISMATCH`. Changing the owner or scope of an existing entity → `ENTITY_OWNERSHIP_CONFLICT`.
-- Version rules: older → `SILENT / STALE_OBSERVATION`; equal with same data → `SILENT / NO_STATE_CHANGE`; equal with different data → `BLOCKED / VERSION_DATA_CONFLICT`; newer → recorded.
-- With `proactiveNotify`: charged to `ownerId`'s interruption ledger. `COMMIT / OBSERVATION_NOTIFIED` when the window allows it; otherwise `SILENT` with `QUIET_HOURS`, `DUPLICATE_REPORT` or `INTERRUPTION_BUDGET_EXHAUSTED`. The observation is still recorded in every case.
+- Version rules: older → `SILENT / STALE_OBSERVATION`; equal with same data → `SILENT / NO_STATE_CHANGE` for a quiet observation; equal with different data → `BLOCKED / VERSION_DATA_CONFLICT`; newer → recorded.
+- With `proactiveNotify`: charged to `ownerId`'s interruption ledger. `COMMIT / OBSERVATION_NOTIFIED` when the window allows it; otherwise `SILENT` with `QUIET_HOURS`, `DUPLICATE_REPORT` or `INTERRUPTION_BUDGET_EXHAUSTED`. The observation is still recorded in every case, and a proactive retry of the unchanged snapshot is evaluated by the same gate without rewriting the entity.
 
 ## `delegation.grant`
 

@@ -32,14 +32,14 @@ function errorMessage(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
 }
 
-/** A principal may grant only authority bounded by its own scope grants. */
+/** True when every scope covered by the delegated grant is also covered by the owner grant. */
 function grantSubsumes(ownerGrant: string, delegatedGrant: string): boolean {
   if (ownerGrant === '*') return true;
   if (delegatedGrant === '*') return false;
   if (!delegatedGrant.endsWith(':*')) return scopeGrantCovers(ownerGrant, delegatedGrant);
-  const namespace = delegatedGrant.slice(0, -2);
-  const ownerNamespace = ownerGrant.endsWith(':*') ? ownerGrant.slice(0, -2) : ownerGrant;
-  return ownerNamespace === namespace || namespace.startsWith(`${ownerNamespace}:`) || scopeGrantCovers(ownerGrant, namespace);
+  // A namespace wildcard spans every scope below its namespace, so only an owner wildcard at the same or a broader namespace bounds it.
+  if (!ownerGrant.endsWith(':*')) return false;
+  return scopeGrantCovers(ownerGrant, delegatedGrant.slice(0, -2));
 }
 
 /**

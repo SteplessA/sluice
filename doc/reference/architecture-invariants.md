@@ -4,7 +4,7 @@
 
 ## Source classification
 
-Every `src/**/*.ts` file is either kernel core or a sample plug-in, and a file belongs to exactly one class. The kernel core is the fixed set of 25 modules pinned by the baseline digests, including `index.ts` and `kernel.ts`. The remaining modules are the three sample adapters under `src/adapters/` — `file_store.ts`, `reminder_window.ts` and `todo_adapter.ts` — listed in `PLUGIN_FILES`.
+Every `src/**/*.ts` file is either kernel core or a sample plug-in, and a file belongs to exactly one class. The kernel core is the fixed set of 26 modules pinned by the baseline digests, including `index.ts` and `kernel.ts`. The remaining modules are the three sample adapters under `src/adapters/` — `file_store.ts`, `reminder_window.ts` and `todo_adapter.ts` — listed in `PLUGIN_FILES`.
 
 ## Vocabulary boundary
 
@@ -18,11 +18,12 @@ Comments are ignored by the vocabulary scan; the self-check confirms that compou
 ## Dependency direction
 
 - Core files import only other core files inside `src/`; the guard resolves relative `.js` imports to their `.ts` source and confirms that core files import core modules only.
-- Every import in `src/` is either relative or an allowlisted `node:` built-in, and each module's built-ins are declared in the guard's `NODE_ALLOWLIST` table. Core runtime access is limited to two files:
+- Every import in `src/` is either relative or an allowlisted `node:` built-in, and each module's built-ins are declared in the guard's `NODE_ALLOWLIST` table. Core runtime access is limited to three files:
 
 | File | Allowlisted Node built-ins |
 |---|---|
 | `store.ts` | `node:fs/promises`, `node:crypto`, `node:path` |
+| `file-io.ts` | `node:fs/promises`, `node:crypto`, `node:path` |
 | `kernel.ts` | `node:crypto` |
 
   The sample adapters declare only their own built-ins: `file_store.ts` uses `node:fs/promises`, `node:crypto` and `node:path`, `reminder_window.ts` uses `node:crypto`, and `todo_adapter.ts` needs no Node built-ins. Hosts, the CLI, the Web console, the adapter bridge and the bridged reference adapters live in [`sluice-examples`](https://github.com/SteplessA/sluice-examples).

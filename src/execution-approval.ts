@@ -18,7 +18,7 @@ export function isFloorApproval(
 export async function executeReadOnlyProposal(
   runtime: KernelRuntime,
   draft: KernelSnapshot,
-  principal: Principal,
+  approver: Principal,
   proposal: Proposal,
   manifest: ActionManifest,
   args: Readonly<Record<string, unknown>>,
@@ -28,7 +28,8 @@ export async function executeReadOnlyProposal(
   if (!capability) {
     return result(proposal.scope, 'BLOCKED', 'UNKNOWN_ACTION', 'Adapter is not currently registered', { proposalId: proposal.id });
   }
-  const ctx = makeExecContext(runtime, draft, principal, manifest, null, proposal.id, null, null, delegationId);
+  const requester = requesterPrincipal(proposal);
+  const ctx = makeExecContext(runtime, draft, requester, manifest, null, proposal.id, null, null, delegationId);
   const { exec } = await safeExecute(capability, manifest.actionName, args, ctx);
   if (!exec.ok) {
     return result(proposal.scope, 'HANDOVER', exec.errorCode ?? 'EXECUTION_FAILED', exec.errorMessage ?? 'Execution failed', {
@@ -40,7 +41,7 @@ export async function executeReadOnlyProposal(
     ...proposal,
     status: 'executed',
     resolvedAt: runtime.now,
-    resolvedBy: principal.id,
+    resolvedBy: approver.id,
     resolutionNote: 'Read-only action answered',
   });
   return result(proposal.scope, 'COMMIT', 'PROPOSAL_EXECUTED', `Approved read-only action ${manifest.adapterId}.${manifest.actionName}`, {

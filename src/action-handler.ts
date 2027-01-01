@@ -81,6 +81,9 @@ export async function handleActionRequest(
     if (!canAccessScope(principal, liveEntity.scope)) {
       return result(scope, 'BLOCKED', 'SCOPE_DENIED', 'Principal lacks access to target entity scope', { entityRef: targetRef });
     }
+    if (liveEntity.scope !== scope) {
+      return result(scope, 'BLOCKED', 'SCOPE_DENIED', 'Entity scope differs from the action scope', { entityRef: targetRef });
+    }
     const delegation =
       liveEntity.ownerId === principal.id ? null : findActionDelegation(draft, principal, liveEntity.ownerId, manifest, now);
     if (liveEntity.ownerId !== principal.id && !delegation) {

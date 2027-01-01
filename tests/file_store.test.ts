@@ -2,25 +2,50 @@ import { randomUUID } from 'node:crypto';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { mkdtemp, mkdir, readFile, readdir, rm, stat, unlink, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
-import { describe, expect, it, vi } from 'vitest';
+import { basename, join, resolve } from 'node:path';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { JsonRecordFile, type VersionedRecord } from '../src/adapters/file_store.js';
 import { createEmptySnapshot } from '../src/snapshot.js';
 import { SingleFileJsonStore, StorageConflictError, StorageCorruptionError } from '../src/store.js';
 
 const busySlots = vi.hoisted(() => new Set<string>());
+const fsProbes = vi.hoisted<{ current: FsProbes | null }>(() => ({ current: null }));
+
+/** Observers that run before the real call, letting a test act at an exact point of a writer's flow. */
+interface FsProbes {
+  readFile?: (path: string) => Promise<void> | void;
+  readdir?: (path: string) => Promise<void> | void;
+  lstat?: (path: string) => Promise<void> | void;
+  utimes?: (path: string) => Promise<void> | void;
+}
 
 // Removing a slot listed in `busySlots` reports a sharing violation, as it would while another
-// program holds the directory open; every other removal reaches the real filesystem.
+// program holds the directory open; every other removal reaches the real filesystem. The probed
+// calls notify `fsProbes` first and then reach the real filesystem unchanged.
 vi.mock('node:fs/promises', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:fs/promises')>();
+  type FsCall = (...args: any[]) => Promise<unknown>;
+  const probed = (name: keyof FsProbes, call: FsCall): FsCall => async (path: any, ...rest: any[]) => {
+    if (typeof path === 'string') await fsProbes.current?.[name]?.(path);
+    return call(path, ...rest);
+  };
   return {
     ...actual,
     rm: async (path: Parameters<typeof actual.rm>[0], options?: Parameters<typeof actual.rm>[1]) => {
       if (typeof path === 'string' && busySlots.has(resolve(path))) throw Object.assign(new Error('slot is busy'), { code: 'EBUSY' });
       return actual.rm(path, options);
     },
+    readFile: probed('readFile', actual.readFile as unknown as FsCall),
+    readdir: probed('readdir', actual.readdir as unknown as FsCall),
+    lstat: probed('lstat', actual.lstat as unknown as FsCall),
+    utimes: probed('utimes', actual.utimes as unknown as FsCall),
   };
+});
+
+afterEach(() => {
+  fsProbes.current = null;
+  busySlots.clear();
+  vi.useRealTimers();
 });
 
 interface NoteRecord {
@@ -29,6 +54,57 @@ interface NoteRecord {
 }
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+/** Canonical lease slot name `<gen>.<token>`, the same shape the persistence layer accepts. */
+const SLOT_NAME_RE = /^[1-9]\d{0,14}\.[0-9a-z-]+$/;
+const MAX_SLOT_GEN = 999_999_999_999_999;
+const SNAPSHOT_TIME = '2026-01-10T09:00:00.000Z';
+
+/** Value captured inside a test probe; fails loudly when the probe never ran. */
+function observed(value: string | null, what: string): string {
+  if (value === null) throw new Error(`${what} was never observed`);
+  return value;
+}
+
+/** Slot directories currently listed in `lockDir`. */
+async function slotsIn(lockDir: string): Promise<string[]> {
+  try {
+    return (await readdir(lockDir)).filter((name) => SLOT_NAME_RE.test(name));
+  } catch (err) {
+    if (isEnoent(err)) return [];
+    throw err;
+  }
+}
+
+/** Real-time age of a lock path, bypassing any test probes: the filesystem time is the authority. */
+async function realAge(path: string): Promise<number | null> {
+  const actual = await vi.importActual<typeof import('node:fs/promises')>('node:fs/promises');
+  try {
+    return Date.now() - (await actual.lstat(path)).mtimeMs;
+  } catch (err) {
+    if (isEnoent(err)) return null;
+    throw err;
+  }
+}
+
+/**
+ * Moves a lock path into the past until its age is measured in real time, retrying while the clock
+ * resolution lags the requested offset. A contention file appears with its mtime already at `now`,
+ * so its age and the process clock could otherwise be captured in either order.
+ */
+async function untilStale(path: string): Promise<void> {
+  for (let attempt = 0; attempt < 50; attempt += 1) {
+    const past = new Date(Date.now() - 40_000);
+    await utimes(path, past, past);
+    if (((await realAge(path)) ?? Number.POSITIVE_INFINITY) > 31_000) return;
+    await delay(10);
+  }
+  throw new Error(`Could not age ${path} past the lease window`);
+}
+
+/** Temporary files left next to the data file by a write in progress or a failed replace. */
+async function tempFilesIn(dir: string): Promise<string[]> {
+  return (await readdir(dir)).filter((name) => name.endsWith('.tmp'));
+}
 
 function validateNote(raw: unknown): NoteRecord {
   if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
@@ -86,7 +162,8 @@ describe('JsonRecordFile', () => {
       if (process.platform !== 'win32') {
         expect(fileStat.mode & 0o777).toBe(0o600);
       }
-      await expect(stat(`${filePath}.lock`)).rejects.toMatchObject({ code: 'ENOENT' });
+      expect(existsSync(`${filePath}.lock`)).toBe(false);
+      await expect(stat(`${filePath}.lock.d`)).rejects.toMatchObject({ code: 'ENOENT' });
 
       const diskRaw = await readFile(filePath, 'utf8');
       expect(diskRaw).toContain('\n');
@@ -159,7 +236,7 @@ describe('JsonRecordFile', () => {
 
       const latest = await storeA.load();
       expect(latest.revision).toBe(2);
-      await expect(stat(`${filePath}.lock`)).rejects.toMatchObject({ code: 'ENOENT' });
+      await expect(stat(`${filePath}.lock.d`)).rejects.toMatchObject({ code: 'ENOENT' });
     });
   });
 
@@ -203,8 +280,9 @@ describe('JsonRecordFile', () => {
       );
       expect((await stat(occupiedPath)).isDirectory()).toBe(true);
       expect(await readFile(markerPath, 'utf8')).toBe('x');
-      await expect(stat(`${occupiedPath}.lock`)).rejects.toMatchObject({ code: 'ENOENT' });
-      expect((await readdir(dir)).filter((name) => name.endsWith('.tmp') || name.endsWith('.bak'))).toEqual([]);
+      expect(existsSync(`${occupiedPath}.lock`)).toBe(false);
+      await expect(stat(`${occupiedPath}.lock.d`)).rejects.toMatchObject({ code: 'ENOENT' });
+      expect(await tempFilesIn(dir)).toEqual([]);
       expect(await readFile(filePath, 'utf8')).toBe(before);
 
       // The regular file path still replaces atomically and reads back cleanly.
@@ -217,6 +295,7 @@ describe('JsonRecordFile', () => {
         records: [{ version: 2, record: { id: 'n1', title: 'Second' } }],
       });
       expect(await readFile(filePath, 'utf8')).not.toBe(before);
+      await expect(stat(`${filePath}.lock.d`)).rejects.toMatchObject({ code: 'ENOENT' });
     });
   });
 
@@ -225,197 +304,7 @@ describe('JsonRecordFile', () => {
     expect(source).not.toMatch(/unlink\([^)]*filePath[^)]*\)/);
     expect(source).not.toMatch(/unlink\(\s*to\s*\)/);
     expect(source).toContain('await renameWithRetry(tmpPath, this.filePath)');
-  });
-
-  it('SingleFileJsonStore replaces the snapshot file via a single atomic rename and releases through its own token slot', async () => {
-    const source = readFileSync(new URL('../src/store.ts', import.meta.url), 'utf8');
-    expect(source).not.toMatch(/unlink\(\s*to\s*\)/);
-    expect(source).toContain('await renameWithRetry(tmpPath, this.filePath)');
     expect(source).toContain('if (!(await lock.held())) throw new StorageConflictError');
-
-    await withTempDir('sluice-snapshot-lock-', async (dir) => {
-      const filePath = join(dir, 'snapshot.json');
-      const lockDir = `${filePath}.lock.d`;
-      const staleSlot = join(lockDir, '1.foreign-token');
-      await mkdir(staleSlot, { recursive: true });
-      const stale = new Date(Date.now() - 60_000);
-      await utimes(staleSlot, stale, stale);
-      const store = new SingleFileJsonStore(filePath);
-      const snap = createEmptySnapshot('2026-01-10T09:00:00.000Z');
-      await store.save({ ...snap, revision: 1 });
-      await expect(stat(lockDir)).rejects.toMatchObject({ code: 'ENOENT' });
-      expect((await store.load())?.revision).toBe(1);
-    });
-  });
-
-  it('SingleFileJsonStore lets only one of two concurrent writers take over stale lease slots', async () => {
-    await withTempDir('sluice-snapshot-takeover-', async (dir) => {
-      const filePath = join(dir, 'snapshot.json');
-      const lockDir = `${filePath}.lock.d`;
-      const staleSlot = join(lockDir, '1.foreign-token');
-      await mkdir(staleSlot, { recursive: true });
-      const stale = new Date(Date.now() - 60_000);
-      await utimes(staleSlot, stale, stale);
-      const snap = createEmptySnapshot('2026-01-10T09:00:00.000Z');
-      const storeA = new SingleFileJsonStore(filePath);
-      const storeB = new SingleFileJsonStore(filePath);
-
-      const outcomes = await Promise.allSettled([
-        storeA.save({ ...snap, revision: 1 }),
-        storeB.save({ ...snap, revision: 1 }),
-      ]);
-
-      expect(outcomes.filter((outcome) => outcome.status === 'fulfilled')).toHaveLength(1);
-      const rejected = outcomes.find((outcome): outcome is PromiseRejectedResult => outcome.status === 'rejected');
-      expect(rejected?.reason).toBeInstanceOf(StorageConflictError);
-      await expect(stat(lockDir)).rejects.toMatchObject({ code: 'ENOENT' });
-      expect((await storeA.load())?.revision).toBe(1);
-    });
-  });
-
-  it('SingleFileJsonStore waits while a fresh lease slot exists and commits after it clears', async () => {
-    await withTempDir('sluice-snapshot-wait-', async (dir) => {
-      const filePath = join(dir, 'snapshot.json');
-      const lockDir = `${filePath}.lock.d`;
-      const staleSlot = join(lockDir, '1.foreign-token');
-      const liveSlot = join(lockDir, '2.live-token');
-      await mkdir(staleSlot, { recursive: true });
-      await mkdir(liveSlot, { recursive: true });
-      const stale = new Date(Date.now() - 60_000);
-      await utimes(staleSlot, stale, stale);
-      const store = new SingleFileJsonStore(filePath);
-      const snap = createEmptySnapshot('2026-01-10T09:00:00.000Z');
-
-      const releaser = setTimeout(() => {
-        void rm(liveSlot, { recursive: true, force: true }).catch(() => undefined);
-      }, 80);
-      try {
-        await store.save({ ...snap, revision: 1 });
-        await expect(stat(lockDir)).rejects.toMatchObject({ code: 'ENOENT' });
-        await expect(stat(staleSlot)).rejects.toMatchObject({ code: 'ENOENT' });
-      } finally {
-        clearTimeout(releaser);
-      }
-      expect((await store.load())?.revision).toBe(1);
-    });
-  });
-
-  it('SingleFileJsonStore respects a fresh legacy lock file, clears a stale one, and leaves foreign entries alone', async () => {
-    await withTempDir('sluice-snapshot-legacy-', async (dir) => {
-      const filePath = join(dir, 'snapshot.json');
-      const legacyPath = `${filePath}.lock`;
-      await writeFile(legacyPath, '12345:0:old-holder', 'utf8');
-      const store = new SingleFileJsonStore(filePath);
-      const snap = createEmptySnapshot('2026-01-10T09:00:00.000Z');
-
-      const releaser = setTimeout(() => {
-        void unlink(legacyPath).catch(() => undefined);
-      }, 80);
-      try {
-        await store.save({ ...snap, revision: 1 });
-      } finally {
-        clearTimeout(releaser);
-      }
-      expect((await store.load())?.revision).toBe(1);
-
-      await writeFile(legacyPath, '12345:0:old-holder', 'utf8');
-      const stale = new Date(Date.now() - 60_000);
-      await utimes(legacyPath, stale, stale);
-      const lockDir = `${filePath}.lock.d`;
-      await mkdir(lockDir, { recursive: true });
-      await writeFile(join(lockDir, 'notes.txt'), 'keep', 'utf8');
-      await mkdir(join(lockDir, '0.zero-gen'));
-      await store.save({ ...snap, revision: 2 });
-      expect((await readdir(lockDir)).sort()).toEqual(['0.zero-gen', 'notes.txt']);
-      expect(existsSync(legacyPath)).toBe(false);
-    });
-  });
-
-  it('SingleFileJsonStore reports a conflict when a fresh lease slot stays held past the wait window', async () => {
-    await withTempDir('sluice-snapshot-timeout-', async (dir) => {
-      const filePath = join(dir, 'snapshot.json');
-      const liveSlot = join(`${filePath}.lock.d`, '1.live-token');
-      await mkdir(liveSlot, { recursive: true });
-      const store = new SingleFileJsonStore(filePath);
-      const snap = createEmptySnapshot('2026-01-10T09:00:00.000Z');
-      await expect(store.save({ ...snap, revision: 1 })).rejects.toBeInstanceOf(StorageConflictError);
-      expect((await stat(liveSlot)).isDirectory()).toBe(true);
-    });
-  });
-
-  it('SingleFileJsonStore refuses to take over once the slot generation is exhausted', async () => {
-    await withTempDir('sluice-snapshot-gen-', async (dir) => {
-      const filePath = join(dir, 'snapshot.json');
-      const lockDir = `${filePath}.lock.d`;
-      const maxSlot = join(lockDir, '999999999999999.foreign-token');
-      await mkdir(maxSlot, { recursive: true });
-      const stale = new Date(Date.now() - 60_000);
-      await utimes(maxSlot, stale, stale);
-      const store = new SingleFileJsonStore(filePath);
-      const snap = createEmptySnapshot('2026-01-10T09:00:00.000Z');
-
-      await expect(store.save({ ...snap, revision: 1 })).rejects.toThrow(/generation exhausted/);
-      expect((await readdir(lockDir)).sort()).toEqual(['999999999999999.foreign-token']);
-      expect(existsSync(filePath)).toBe(false);
-    });
-  });
-
-  it('SingleFileJsonStore still honours a legacy lock file created during an active lease', async () => {
-    await withTempDir('sluice-snapshot-legacy-mid-', async (dir) => {
-      const filePath = join(dir, 'snapshot.json');
-      const legacyPath = `${filePath}.lock`;
-      const lockDir = `${filePath}.lock.d`;
-      const store = new SingleFileJsonStore(filePath);
-      const snap = createEmptySnapshot('2026-01-10T09:00:00.000Z');
-
-      const save = store.save({ ...snap, revision: 1 });
-      const start = Date.now();
-      while (Date.now() - start < 500) {
-        try {
-          if ((await readdir(lockDir)).length > 0) break;
-        } catch (err) {
-          if (!isEnoent(err)) throw err;
-        }
-        await delay(5);
-      }
-      await writeFile(legacyPath, '12345:0:late-legacy-holder', 'utf8');
-      await delay(150);
-      expect(existsSync(filePath)).toBe(false);
-
-      await unlink(legacyPath);
-      await expect(save).rejects.toBeInstanceOf(StorageConflictError);
-      expect(existsSync(filePath)).toBe(false);
-      await expect(store.save({ ...snap, revision: 1 })).resolves.toBeUndefined();
-      expect((await store.load())?.revision).toBe(1);
-      await expect(stat(lockDir)).rejects.toMatchObject({ code: 'ENOENT' });
-    });
-  });
-
-  it('SingleFileJsonStore stops a takeover with a conflict while a stale lease slot cannot be removed', async () => {
-    await withTempDir('sluice-snapshot-stuck-', async (dir) => {
-      const filePath = join(dir, 'snapshot.json');
-      const lockDir = `${filePath}.lock.d`;
-      const stuckSlot = join(lockDir, '1.foreign-token');
-      await mkdir(stuckSlot, { recursive: true });
-      const stale = new Date(Date.now() - 60_000);
-      await utimes(stuckSlot, stale, stale);
-      busySlots.add(resolve(stuckSlot));
-      try {
-        const store = new SingleFileJsonStore(filePath);
-        const snap = createEmptySnapshot('2026-01-10T09:00:00.000Z');
-
-        await expect(store.save({ ...snap, revision: 1 })).rejects.toThrow(/could not be cleared/);
-        expect(existsSync(filePath)).toBe(false);
-        expect(await readdir(lockDir)).toEqual(['1.foreign-token']);
-
-        busySlots.clear();
-        await expect(store.save({ ...snap, revision: 1 })).resolves.toBeUndefined();
-        expect((await store.load())?.revision).toBe(1);
-        await expect(stat(lockDir)).rejects.toMatchObject({ code: 'ENOENT' });
-      } finally {
-        busySlots.clear();
-      }
-    });
   });
 
   it('throws StorageCorruptionError naming the file path and preserves malformed bytes untouched', async () => {
@@ -457,118 +346,100 @@ describe('JsonRecordFile', () => {
         expect(saveCaught).toBeInstanceOf(StorageCorruptionError);
         expect((saveCaught as Error).message).toContain(filePath);
         expect(await readFile(filePath, 'utf8')).toBe(raw);
+        await expect(stat(`${filePath}.lock.d`)).rejects.toMatchObject({ code: 'ENOENT' });
       }
     });
   });
 
-  it('waits for a live lock holder to release and commits cleanly', async () => {
+  it('waits out a fresh lease slot held by another writer and commits after it clears', async () => {
     await withTempDir('wk-file-store-wait-', async (dir) => {
       const filePath = join(dir, 'notes.json');
-      const lockPath = `${filePath}.lock`;
+      const lockDir = `${filePath}.lock.d`;
+      const liveSlot = join(lockDir, '1.live-token');
+      await mkdir(liveSlot, { recursive: true });
       const store = new JsonRecordFile<NoteRecord>(filePath, validateNote);
 
-      await writeFile(lockPath, JSON.stringify({ token: randomUUID(), createdAt: new Date().toISOString() }), 'utf8');
-      const releaser = setTimeout(() => {
-        void unlink(lockPath).catch(() => undefined);
-      }, 120);
-
+      // The first directory scan observes the fresh slot; the second happens after the foreign
+      // holder has cleared it, so the writer must wait for that release rather than take it over.
+      let scans = 0;
+      let waitedMs = 0;
+      fsProbes.current = {
+        readdir: async (path) => {
+          if (path !== lockDir) return;
+          scans += 1;
+          if (scans === 2) {
+            const startedAt = Date.now();
+            await delay(60);
+            await rm(liveSlot, { recursive: true, force: true });
+            waitedMs = Date.now() - startedAt;
+          }
+        },
+      };
       try {
         const saved = await store.save([{ version: 1, record: { id: 'n1', title: 'Committed after wait' } }], 0);
         expect(saved).toEqual({
           revision: 1,
           records: [{ version: 1, record: { id: 'n1', title: 'Committed after wait' } }],
         });
-        expect(await store.load()).toEqual(saved);
-        await expect(stat(lockPath)).rejects.toMatchObject({ code: 'ENOENT' });
       } finally {
-        clearTimeout(releaser);
+        fsProbes.current = null;
       }
+      expect(scans).toBeGreaterThanOrEqual(2);
+      expect(waitedMs).toBeGreaterThanOrEqual(50);
+      expect(await store.load()).toEqual({
+        revision: 1,
+        records: [{ version: 1, record: { id: 'n1', title: 'Committed after wait' } }],
+      });
+      await expect(stat(lockDir)).rejects.toMatchObject({ code: 'ENOENT' });
     });
   });
 
-  it('recovers a stale lock older than 30 seconds and commits', async () => {
-    await withTempDir('wk-file-store-stale-', async (dir) => {
+  it('respects a fresh legacy lock file and replaces a stale one', async () => {
+    await withTempDir('wk-file-store-legacy-', async (dir) => {
       const filePath = join(dir, 'notes.json');
-      const lockPath = `${filePath}.lock`;
+      const legacyPath = `${filePath}.lock`;
+      const lockDir = `${filePath}.lock.d`;
       const store = new JsonRecordFile<NoteRecord>(filePath, validateNote);
 
-      // Case 1: stale by file mtime older than 30 seconds.
-      const staleDate = new Date(Date.now() - 45_000);
-      await writeFile(lockPath, JSON.stringify({ token: randomUUID(), createdAt: new Date().toISOString() }), 'utf8');
-      await utimes(lockPath, staleDate, staleDate);
+      // A fresh `<file>.lock` from the earlier lock-file protocol blocks the writer: it is read
+      // before any lease is claimed, and the foreign holder itself clears it here.
+      await writeFile(legacyPath, JSON.stringify({ token: randomUUID(), createdAt: new Date().toISOString() }), 'utf8');
+      let observedWhileLegacyHeld: { slots: string[]; committed: boolean } | null = null;
+      fsProbes.current = {
+        lstat: async (path) => {
+          if (path !== legacyPath || observedWhileLegacyHeld !== null) return;
+          observedWhileLegacyHeld = { slots: await slotsIn(lockDir), committed: existsSync(filePath) };
+          await delay(60);
+          await unlink(legacyPath);
+        },
+      };
+      try {
+        const r1 = await store.save([{ version: 1, record: { id: 'n1', title: 'Committed after legacy release' } }], 0);
+        expect(r1.revision).toBe(1);
+      } finally {
+        fsProbes.current = null;
+      }
+      expect(observedWhileLegacyHeld).toEqual({ slots: [], committed: false });
+      await expect(stat(legacyPath)).rejects.toMatchObject({ code: 'ENOENT' });
+      await expect(stat(lockDir)).rejects.toMatchObject({ code: 'ENOENT' });
 
-      const r1 = await store.save([{ version: 1, record: { id: 'n1', title: 'Recovered via mtime' } }], 0);
-      expect(r1.revision).toBe(1);
-      await expect(stat(lockPath)).rejects.toMatchObject({ code: 'ENOENT' });
-
-      // Case 2: stale by backdated createdAt older than 30 seconds even with fresh mtime.
-      const staleIso = new Date(Date.now() - 45_000).toISOString();
-      await writeFile(lockPath, JSON.stringify({ token: randomUUID(), createdAt: staleIso }), 'utf8');
-
-      const r2 = await store.save([{ version: 2, record: { id: 'n1', title: 'Recovered via createdAt' } }], 1);
+      // A legacy lock older than the 30 s window is stale and is removed by the writer itself.
+      await writeFile(legacyPath, JSON.stringify({ token: randomUUID(), createdAt: new Date().toISOString() }), 'utf8');
+      await untilStale(legacyPath);
+      const r2 = await store.save([{ version: 2, record: { id: 'n1', title: 'Recovered via stale legacy' } }], 1);
       expect(r2.revision).toBe(2);
-      await expect(stat(lockPath)).rejects.toMatchObject({ code: 'ENOENT' });
+      expect(existsSync(legacyPath)).toBe(false);
+      await expect(stat(lockDir)).rejects.toMatchObject({ code: 'ENOENT' });
     });
   });
 
-  it('writes lock metadata using a UUID token without touching process globals and removes only its own lock on release', async () => {
-    await withTempDir('wk-file-store-lock-meta-', async (dir) => {
-      const filePath = join(dir, 'notes.json');
-      const lockPath = `${filePath}.lock`;
-      const seeder = new JsonRecordFile<NoteRecord>(filePath, validateNote);
-      await seeder.save([{ version: 1, record: { id: 'seed-1', title: 'Initial' } }], 0);
-
-      // During the second save, normalizeRecords runs before acquireLock (lockPath absent)
-      // and readSnapshot runs while the lock is actively held, letting us inspect lockPath
-      // and swap in a foreign token deterministically before releaseLock runs.
-      let observedMeta: Record<string, unknown> | null = null;
-      let swappedForeign = false;
-      const store = new JsonRecordFile<NoteRecord>(filePath, (raw) => {
-        const validated = validateNote(raw);
-        if (!swappedForeign && existsSync(lockPath)) {
-          observedMeta = JSON.parse(readFileSync(lockPath, 'utf8')) as Record<string, unknown>;
-          writeFileSync(
-            lockPath,
-            JSON.stringify({ token: 'foreign-holder-token', createdAt: new Date().toISOString() }),
-            'utf8',
-          );
-          swappedForeign = true;
-        }
-        return validated;
-      });
-
-      const saved = await store.save([{ version: 2, record: { id: 'seed-1', title: 'Updated' } }], 1);
-      expect(saved.revision).toBe(2);
-
-      expect(swappedForeign).toBe(true);
-      expect(observedMeta).not.toBeNull();
-      const meta = observedMeta as unknown as Record<string, unknown>;
-      expect(Object.keys(meta).sort()).toEqual(['createdAt', 'token']);
-      expect(typeof meta.token).toBe('string');
-      expect(meta.token as string).toMatch(UUID_RE);
-      expect(typeof meta.createdAt).toBe('string');
-      expect(Number.isFinite(Date.parse(meta.createdAt as string))).toBe(true);
-
-      // Release must leave the foreign holder's lock as-is.
-      const remaining = JSON.parse(await readFile(lockPath, 'utf8')) as { token: string };
-      expect(remaining.token).toBe('foreign-holder-token');
-
-      // Once the foreign lock is cleared, a normal save removes its own lock on release.
-      await unlink(lockPath);
-      const beforeNormal = await store.load();
-      await store.save([{ version: 3, record: { id: 'seed-1', title: 'Own lock cleanup' } }], beforeNormal.revision);
-      await expect(stat(lockPath)).rejects.toMatchObject({ code: 'ENOENT' });
-    });
-  });
-
-  it('rejects with StorageConflictError when a lock remains held past the wait window', async () => {
+  it('rejects with StorageConflictError when a fresh lease slot stays held past the wait window', async () => {
     await withTempDir('wk-file-store-timeout-', async (dir) => {
       const filePath = join(dir, 'notes.json');
-      const lockPath = `${filePath}.lock`;
+      const lockDir = `${filePath}.lock.d`;
+      const liveSlot = join(lockDir, '1.live-token');
+      await mkdir(liveSlot, { recursive: true });
       const store = new JsonRecordFile<NoteRecord>(filePath, validateNote);
-
-      const foreignPayload = JSON.stringify({ token: randomUUID(), createdAt: new Date().toISOString() });
-      await writeFile(lockPath, foreignPayload, 'utf8');
 
       const startedAt = Date.now();
       let caught: unknown;
@@ -580,10 +451,467 @@ describe('JsonRecordFile', () => {
       const elapsedMs = Date.now() - startedAt;
 
       expect(caught).toBeInstanceOf(StorageConflictError);
-      expect((caught as Error).message).toContain(lockPath);
+      expect((caught as Error).message).toContain('Record file is locked by another writer');
+      expect((caught as Error).message).toContain(filePath);
       expect(elapsedMs).toBeGreaterThanOrEqual(2_900);
-      expect(elapsedMs).toBeLessThan(5_000);
-      expect(await readFile(lockPath, 'utf8')).toBe(foreignPayload);
+      expect((await stat(liveSlot)).isDirectory()).toBe(true);
+      expect(existsSync(filePath)).toBe(false);
+      expect(await tempFilesIn(dir)).toEqual([]);
+    });
+  });
+
+  it('holds a private UUID-token lease slot during the write and removes it on release', async () => {
+    await withTempDir('wk-file-store-slot-', async (dir) => {
+      const filePath = join(dir, 'notes.json');
+      const lockDir = `${filePath}.lock.d`;
+      const store = new JsonRecordFile<NoteRecord>(filePath, validateNote);
+
+      let seenSlots: string[] | null = null;
+      let seenMode = 0;
+      fsProbes.current = {
+        readFile: async (path) => {
+          if (path !== filePath || seenSlots !== null) return;
+          seenSlots = await slotsIn(lockDir);
+          const [first] = seenSlots;
+          if (first) seenMode = (await stat(join(lockDir, first))).mode & 0o777;
+        },
+      };
+      try {
+        await store.save([{ version: 1, record: { id: 'n1', title: 'Held while writing' } }], 0);
+      } finally {
+        fsProbes.current = null;
+      }
+
+      expect(seenSlots).not.toBeNull();
+      const slots = seenSlots ?? [];
+      expect(slots).toHaveLength(1);
+      const [gen, token] = observed(slots[0] ?? null, 'lease slot').split('.');
+      expect(gen).toBe('1');
+      expect(token).toMatch(UUID_RE);
+      if (process.platform !== 'win32') expect(seenMode).toBe(0o700);
+      await expect(stat(lockDir)).rejects.toMatchObject({ code: 'ENOENT' });
+      await expect(stat(`${filePath}.lock`)).rejects.toMatchObject({ code: 'ENOENT' });
+    });
+  });
+
+  it('keeps the previous file and leaves the foreign slot when its lease is lost before commit', async () => {
+    await withTempDir('wk-file-store-lost-', async (dir) => {
+      const filePath = join(dir, 'notes.json');
+      const lockDir = `${filePath}.lock.d`;
+      const contenderSlot = join(lockDir, '2.contender-token');
+      const store = new JsonRecordFile<NoteRecord>(filePath, validateNote);
+      await store.save([{ version: 1, record: { id: 'n1', title: 'Original' } }], 0);
+      const before = await readFile(filePath, 'utf8');
+
+      // The renewal that runs just before the commit touches the writer's slot a second time
+      // (the first touch verifies the fresh claim). At that exact moment another writer takes
+      // over: the writer's slot is gone and a fresh contender slot claims the lock.
+      let ownSlotPath: string | null = null;
+      let touches = 0;
+      fsProbes.current = {
+        utimes: async (path) => {
+          if (!path.startsWith(lockDir)) return;
+          ownSlotPath ??= path;
+          if (path !== ownSlotPath) return;
+          touches += 1;
+          if (touches !== 2) return;
+          await rm(path, { recursive: true, force: true });
+          await mkdir(contenderSlot);
+        },
+      };
+      try {
+        await expect(store.save([{ version: 2, record: { id: 'n1', title: 'Too late' } }], 1)).rejects.toThrow(
+          /Record file lock was lost before commit/,
+        );
+      } finally {
+        fsProbes.current = null;
+      }
+
+      expect(ownSlotPath).not.toBeNull();
+      expect(touches).toBe(2);
+      expect(existsSync(observed(ownSlotPath, 'own lease slot'))).toBe(false);
+      expect((await stat(contenderSlot)).isDirectory()).toBe(true);
+      expect(await readFile(filePath, 'utf8')).toBe(before);
+      expect(await tempFilesIn(dir)).toEqual([]);
+
+      await rm(contenderSlot, { recursive: true, force: true });
+      const saved = await store.save([{ version: 2, record: { id: 'n1', title: 'Retried after takeover' } }], 1);
+      expect(saved).toEqual({ revision: 2, records: [{ version: 2, record: { id: 'n1', title: 'Retried after takeover' } }] });
+      await expect(stat(lockDir)).rejects.toMatchObject({ code: 'ENOENT' });
+    });
+  });
+});
+
+describe('SingleFileJsonStore', () => {
+  it('replaces the snapshot file via a single atomic rename and releases through its own lease slot', async () => {
+    const source = readFileSync(new URL('../src/store.ts', import.meta.url), 'utf8');
+    expect(source).not.toMatch(/unlink\(\s*to\s*\)/);
+    expect(source).toContain('await renameWithRetry(tmpPath, this.filePath)');
+    expect(source).toContain('if (!(await lock.held())) throw new StorageConflictError');
+
+    await withTempDir('sluice-snapshot-lock-', async (dir) => {
+      const filePath = join(dir, 'snapshot.json');
+      const lockDir = `${filePath}.lock.d`;
+      const staleSlot = join(lockDir, '1.foreign-token');
+      await mkdir(staleSlot, { recursive: true });
+      await untilStale(staleSlot);
+      const store = new SingleFileJsonStore(filePath);
+      const snap = createEmptySnapshot(SNAPSHOT_TIME);
+      await store.save({ ...snap, revision: 1 });
+      await expect(stat(lockDir)).rejects.toMatchObject({ code: 'ENOENT' });
+      expect((await store.load())?.revision).toBe(1);
+    });
+  });
+
+  it('rejects saving over a parseable corrupt snapshot and keeps its bytes untouched', async () => {
+    await withTempDir('sluice-snapshot-corrupt-save-', async (dir) => {
+      const filePath = join(dir, 'snapshot.json');
+      const corrupt = JSON.stringify({
+        ...createEmptySnapshot(SNAPSHOT_TIME),
+        revision: 1,
+        entities: { 'bad::key': 'not-an-entity' },
+      });
+      await writeFile(filePath, corrupt, 'utf8');
+      const store = new SingleFileJsonStore(filePath);
+
+      let caught: unknown;
+      try {
+        await store.save({ ...createEmptySnapshot(SNAPSHOT_TIME), revision: 2 });
+      } catch (err) {
+        caught = err;
+      }
+      expect(caught).toBeInstanceOf(StorageCorruptionError);
+      expect((caught as Error).message).toContain(filePath);
+      expect(await readFile(filePath, 'utf8')).toBe(corrupt);
+      expect(await tempFilesIn(dir)).toEqual([]);
+      await expect(stat(`${filePath}.lock.d`)).rejects.toMatchObject({ code: 'ENOENT' });
+    });
+  });
+
+  it('lets only one of two concurrent writers take over stale lease slots', async () => {
+    await withTempDir('sluice-snapshot-takeover-', async (dir) => {
+      const filePath = join(dir, 'snapshot.json');
+      const lockDir = `${filePath}.lock.d`;
+      const staleSlot = join(lockDir, '1.foreign-token');
+      await mkdir(staleSlot, { recursive: true });
+      await untilStale(staleSlot);
+      const snap = createEmptySnapshot(SNAPSHOT_TIME);
+      const storeA = new SingleFileJsonStore(filePath);
+      const storeB = new SingleFileJsonStore(filePath);
+
+      const outcomes = await Promise.allSettled([
+        storeA.save({ ...snap, revision: 1 }),
+        storeB.save({ ...snap, revision: 1 }),
+      ]);
+
+      expect(outcomes.filter((outcome) => outcome.status === 'fulfilled')).toHaveLength(1);
+      const rejected = outcomes.find((outcome): outcome is PromiseRejectedResult => outcome.status === 'rejected');
+      expect(rejected?.reason).toBeInstanceOf(StorageConflictError);
+      await expect(stat(lockDir)).rejects.toMatchObject({ code: 'ENOENT' });
+      expect((await storeA.load())?.revision).toBe(1);
+    });
+  });
+
+  it('SingleFileJsonStore waits while a fresh lease slot exists and commits after it clears', async () => {
+    await withTempDir('sluice-snapshot-wait-', async (dir) => {
+      const filePath = join(dir, 'snapshot.json');
+      const lockDir = `${filePath}.lock.d`;
+      const liveSlot = join(lockDir, '1.live-token');
+      await mkdir(liveSlot, { recursive: true });
+      const store = new SingleFileJsonStore(filePath);
+      const snap = createEmptySnapshot(SNAPSHOT_TIME);
+
+      // The first scan sees the fresh foreign slot, so the writer must wait. The second scan runs
+      // only after a poll delay; the foreign holder clears its slot during that scan.
+      let scans = 0;
+      let clearedOnLaterPoll = false;
+      fsProbes.current = {
+        readdir: async (path) => {
+          if (path !== lockDir) return;
+          scans += 1;
+          if (scans === 2) {
+            clearedOnLaterPoll = true;
+            await rm(liveSlot, { recursive: true, force: true });
+          }
+        },
+      };
+      try {
+        await store.save({ ...snap, revision: 1 });
+      } finally {
+        fsProbes.current = null;
+      }
+      expect(scans).toBeGreaterThanOrEqual(2);
+      expect(clearedOnLaterPoll).toBe(true);
+      await expect(stat(lockDir)).rejects.toMatchObject({ code: 'ENOENT' });
+      expect((await store.load())?.revision).toBe(1);
+    });
+  });
+
+  it('SingleFileJsonStore respects a fresh legacy lock file, clears a stale one, and leaves foreign entries alone', async () => {
+    await withTempDir('sluice-snapshot-legacy-', async (dir) => {
+      const filePath = join(dir, 'snapshot.json');
+      const legacyPath = `${filePath}.lock`;
+      const lockDir = `${filePath}.lock.d`;
+      await writeFile(legacyPath, '12345:0:old-holder', 'utf8');
+      const store = new SingleFileJsonStore(filePath);
+      const snap = createEmptySnapshot(SNAPSHOT_TIME);
+
+      // A fresh legacy lock blocks the writer: it is read before any slot is claimed, and the
+      // foreign holder clears it after a while.
+      let observedWhileLegacyHeld: { slots: string[]; committed: boolean } | null = null;
+      fsProbes.current = {
+        lstat: async (path) => {
+          if (path !== legacyPath || observedWhileLegacyHeld !== null) return;
+          observedWhileLegacyHeld = { slots: await slotsIn(lockDir), committed: existsSync(filePath) };
+          await delay(60);
+          await unlink(legacyPath);
+        },
+      };
+      try {
+        await store.save({ ...snap, revision: 1 });
+      } finally {
+        fsProbes.current = null;
+      }
+      expect(observedWhileLegacyHeld).toEqual({ slots: [], committed: false });
+      expect((await store.load())?.revision).toBe(1);
+
+      // A stale legacy lock is cleared by the writer; ordinary entries in the lock directory stay.
+      await writeFile(legacyPath, '12345:0:old-holder', 'utf8');
+      await untilStale(legacyPath);
+      await mkdir(lockDir, { recursive: true });
+      await writeFile(join(lockDir, 'notes.txt'), 'keep', 'utf8');
+      await mkdir(join(lockDir, '0.zero-gen'));
+      await store.save({ ...snap, revision: 2 });
+      expect((await readdir(lockDir)).sort()).toEqual(['0.zero-gen', 'notes.txt']);
+      expect(existsSync(legacyPath)).toBe(false);
+    });
+  });
+
+  it('SingleFileJsonStore reports a conflict when a fresh lease slot stays held past the wait window', async () => {
+    await withTempDir('sluice-snapshot-timeout-', async (dir) => {
+      const filePath = join(dir, 'snapshot.json');
+      const liveSlot = join(`${filePath}.lock.d`, '1.live-token');
+      await mkdir(liveSlot, { recursive: true });
+      const store = new SingleFileJsonStore(filePath);
+      const snap = createEmptySnapshot(SNAPSHOT_TIME);
+      const startedAt = Date.now();
+      await expect(store.save({ ...snap, revision: 1 })).rejects.toThrow(/Snapshot file is locked by another writer/);
+      expect(Date.now() - startedAt).toBeGreaterThanOrEqual(2_900);
+      expect((await stat(liveSlot)).isDirectory()).toBe(true);
+      expect(existsSync(filePath)).toBe(false);
+      expect(await tempFilesIn(dir)).toEqual([]);
+    });
+  });
+
+  it('SingleFileJsonStore refuses to take over once the slot generation is exhausted', async () => {
+    await withTempDir('sluice-snapshot-gen-', async (dir) => {
+      const filePath = join(dir, 'snapshot.json');
+      const lockDir = `${filePath}.lock.d`;
+      const maxSlot = join(lockDir, `${MAX_SLOT_GEN}.foreign-token`);
+      await mkdir(maxSlot, { recursive: true });
+      await untilStale(maxSlot);
+      const store = new SingleFileJsonStore(filePath);
+      const snap = createEmptySnapshot(SNAPSHOT_TIME);
+
+      await expect(store.save({ ...snap, revision: 1 })).rejects.toThrow(/generation exhausted/);
+      expect(await slotsIn(lockDir)).toEqual([`${MAX_SLOT_GEN}.foreign-token`]);
+      expect(existsSync(filePath)).toBe(false);
+    });
+  });
+
+  it('SingleFileJsonStore still honours a legacy lock file created during an active lease', async () => {
+    await withTempDir('sluice-snapshot-legacy-mid-', async (dir) => {
+      const filePath = join(dir, 'snapshot.json');
+      const legacyPath = `${filePath}.lock`;
+      const lockDir = `${filePath}.lock.d`;
+      const store = new SingleFileJsonStore(filePath);
+      const snap = createEmptySnapshot(SNAPSHOT_TIME);
+
+      // The writer reads the snapshot for the revision check while it already holds its lease.
+      // A legacy holder appears at that point, so the commit-time legacy check must see it and
+      // stop the commit; the lease slot is released and no snapshot file is written.
+      let legacyCreatedDuringLease = false;
+      fsProbes.current = {
+        readFile: async (path) => {
+          if (path !== filePath || legacyCreatedDuringLease) return;
+          legacyCreatedDuringLease = true;
+          expect(await slotsIn(lockDir)).toHaveLength(1);
+          writeFileSync(legacyPath, '12345:0:late-legacy-holder', 'utf8');
+        },
+      };
+      try {
+        await expect(store.save({ ...snap, revision: 1 })).rejects.toThrow(/Snapshot lock was lost before commit/);
+      } finally {
+        fsProbes.current = null;
+      }
+      expect(legacyCreatedDuringLease).toBe(true);
+      expect(existsSync(filePath)).toBe(false);
+      expect(existsSync(legacyPath)).toBe(true);
+      expect(await slotsIn(lockDir)).toEqual([]);
+      expect(await tempFilesIn(dir)).toEqual([]);
+
+      await unlink(legacyPath);
+      await expect(store.save({ ...snap, revision: 1 })).resolves.toBeUndefined();
+      expect((await store.load())?.revision).toBe(1);
+      await expect(stat(lockDir)).rejects.toMatchObject({ code: 'ENOENT' });
+    });
+  });
+
+  it('SingleFileJsonStore stops a takeover with a conflict while a stale lease slot cannot be removed', async () => {
+    await withTempDir('sluice-snapshot-stuck-', async (dir) => {
+      const filePath = join(dir, 'snapshot.json');
+      const lockDir = `${filePath}.lock.d`;
+      const stuckSlot = join(lockDir, '1.foreign-token');
+      await mkdir(stuckSlot, { recursive: true });
+      await untilStale(stuckSlot);
+      busySlots.add(resolve(stuckSlot));
+      try {
+        const store = new SingleFileJsonStore(filePath);
+        const snap = createEmptySnapshot(SNAPSHOT_TIME);
+
+        await expect(store.save({ ...snap, revision: 1 })).rejects.toThrow(/could not be cleared/);
+        expect(existsSync(filePath)).toBe(false);
+        expect(await slotsIn(lockDir)).toEqual(['1.foreign-token']);
+
+        busySlots.clear();
+        await expect(store.save({ ...snap, revision: 1 })).resolves.toBeUndefined();
+        expect((await store.load())?.revision).toBe(1);
+        await expect(stat(lockDir)).rejects.toMatchObject({ code: 'ENOENT' });
+      } finally {
+        busySlots.clear();
+      }
+    });
+  });
+
+  it('SingleFileJsonStore refuses to commit once another writer takes over before the commit check', async () => {
+    await withTempDir('sluice-snapshot-lost-', async (dir) => {
+      const filePath = join(dir, 'snapshot.json');
+      const lockDir = `${filePath}.lock.d`;
+      const contenderSlot = join(lockDir, '2.contender-token');
+      const store = new SingleFileJsonStore(filePath);
+      const snap = createEmptySnapshot(SNAPSHOT_TIME);
+
+      // The first touch verifies the fresh claim while acquiring; the second touch belongs to the
+      // renewal inside the commit-time ownership check. At that moment another writer removes the
+      // writer's slot and claims the lock itself.
+      let ownSlotPath: string | null = null;
+      let touches = 0;
+      fsProbes.current = {
+        utimes: async (path) => {
+          if (!path.startsWith(lockDir)) return;
+          ownSlotPath ??= path;
+          if (path !== ownSlotPath) return;
+          touches += 1;
+          if (touches !== 2) return;
+          await rm(path, { recursive: true, force: true });
+          await mkdir(contenderSlot);
+        },
+      };
+      try {
+        await expect(store.save({ ...snap, revision: 1 })).rejects.toThrow(/Snapshot lock was lost before commit/);
+      } finally {
+        fsProbes.current = null;
+      }
+
+      expect(ownSlotPath).not.toBeNull();
+      expect(touches).toBe(2);
+      expect(existsSync(observed(ownSlotPath, 'own lease slot'))).toBe(false);
+      expect((await stat(contenderSlot)).isDirectory()).toBe(true);
+      expect(existsSync(filePath)).toBe(false);
+      expect(await tempFilesIn(dir)).toEqual([]);
+
+      await rm(contenderSlot, { recursive: true, force: true });
+      await expect(store.save({ ...snap, revision: 1 })).resolves.toBeUndefined();
+      expect((await store.load())?.revision).toBe(1);
+      await expect(stat(lockDir)).rejects.toMatchObject({ code: 'ENOENT' });
+    });
+  });
+
+  it('SingleFileJsonStore waits out a contender slot that clears during the renewal check', async () => {
+    await withTempDir('sluice-snapshot-patient-', async (dir) => {
+      const filePath = join(dir, 'snapshot.json');
+      const lockDir = `${filePath}.lock.d`;
+      const store = new SingleFileJsonStore(filePath);
+      const snap = createEmptySnapshot(SNAPSHOT_TIME);
+      let contender: string | null = null;
+
+      // During the renewal before commit, a contender briefly creates its own fresh slot. A
+      // verifying holder must wait for that transient slot to clear instead of giving up its
+      // claim: the contender appears while the holder touches its slot, is seen by the first
+      // scan after the touch, and is gone by the retry.
+      let scansAfterContender = 0;
+      let touches = 0;
+      fsProbes.current = {
+        utimes: async (path) => {
+          if (!path.startsWith(lockDir)) return;
+          touches += 1;
+          if (touches !== 2 || contender !== null) return;
+          const gen = Number(basename(path).split('.')[0]);
+          contender = join(lockDir, `${gen + 1}.contender-token`);
+          await mkdir(contender);
+        },
+        readdir: async (path) => {
+          if (path !== lockDir || contender === null) return;
+          scansAfterContender += 1;
+          if (scansAfterContender === 2) await rm(contender, { recursive: true, force: true });
+        },
+      };
+      try {
+        await store.save({ ...snap, revision: 1 });
+      } finally {
+        fsProbes.current = null;
+      }
+
+      expect(contender).not.toBeNull();
+      expect(scansAfterContender).toBeGreaterThanOrEqual(2);
+      expect(existsSync(observed(contender, 'contender slot'))).toBe(false);
+      expect((await store.load())?.revision).toBe(1);
+      await expect(stat(lockDir)).rejects.toMatchObject({ code: 'ENOENT' });
+    });
+  });
+
+  it('SingleFileJsonStore runs a periodic renewal only after the in-flight renewal finishes', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    await withTempDir('sluice-snapshot-renew-', async (dir) => {
+      const filePath = join(dir, 'snapshot.json');
+      const lockDir = `${filePath}.lock.d`;
+      const store = new SingleFileJsonStore(filePath);
+      const snap = createEmptySnapshot(SNAPSHOT_TIME);
+      const events: string[] = [];
+      let touches = 0;
+      let timerFired = false;
+      let eventsWhileRenewalBusy: string[] = [];
+
+      // The second touch is the renewal inside the commit-time ownership check. While it is in
+      // flight, the periodic timer fires; its renewal is queued behind the in-flight one, so no
+      // lock scan may begin until that renewal has completed.
+      fsProbes.current = {
+        readdir: (path) => {
+          if (path === lockDir) events.push('scan');
+        },
+        utimes: async (path) => {
+          if (!path.startsWith(lockDir)) return;
+          events.push('touch');
+          touches += 1;
+          if (touches !== 2) return;
+          const before = events.length;
+          vi.advanceTimersByTime(10_000);
+          timerFired = true;
+          await delay(30);
+          eventsWhileRenewalBusy = events.slice(before);
+        },
+      };
+      try {
+        await store.save({ ...snap, revision: 1 });
+      } finally {
+        fsProbes.current = null;
+      }
+
+      expect(timerFired).toBe(true);
+      expect(eventsWhileRenewalBusy).toEqual([]);
+      expect(events).toContain('touch');
+      expect((await store.load())?.revision).toBe(1);
+      await expect(stat(lockDir)).rejects.toMatchObject({ code: 'ENOENT' });
     });
   });
 });

@@ -561,6 +561,58 @@ describe('Sluice end-to-end and adversarial loop', () => {
     expect(nextDay.code).toBe('OBSERVATION_NOTIFIED');
   });
 
+  it('14b. proactive retries that repeat the current snapshot still consult the interruption gate', async () => {
+    const todo = todoAdapter();
+    const c = clock(T0);
+    const policy = { quietHours: { startHour: 22, endHour: 8 }, maxProactiveNotificationsPerDay: 1 };
+    const kernel = await Sluice.create({ providers: [todo], clock: c.clock, policy });
+
+    c.set('2026-01-10T23:30:00.000Z');
+    const quiet = await kernel.ingest(observationEvent({
+      occurredAt: '2026-01-10T23:30:00.000Z',
+      observedVersion: 1,
+      evidenceId: 'ev-1',
+      proactiveNotify: true,
+      reportKey: 'night-report',
+    }));
+    expect(quiet.terminal).toBe('SILENT');
+    expect(quiet.code).toBe('QUIET_HOURS');
+
+    // The next open window retries the unchanged state with a fresh idempotency key.
+    c.set('2026-01-11T09:00:00.000Z');
+    const notified = await kernel.ingest(observationEvent({
+      occurredAt: '2026-01-11T09:00:00.000Z',
+      observedVersion: 1,
+      evidenceId: 'ev-2',
+      proactiveNotify: true,
+      reportKey: 'night-report',
+    }));
+    expect(notified.terminal).toBe('COMMIT');
+    expect(notified.code).toBe('OBSERVATION_NOTIFIED');
+    expect(notified.beforeVersion).toBe(1);
+    expect(notified.afterVersion).toBe(1);
+    expect(kernel.getSnapshot(ALICE).find((e) => e.ref.entityId === 'todo-1')?.version).toBe(1);
+
+    // The delivered report key is spent for the day.
+    const again = await kernel.ingest(observationEvent({
+      occurredAt: '2026-01-11T09:01:00.000Z',
+      observedVersion: 1,
+      evidenceId: 'ev-3',
+      proactiveNotify: true,
+      reportKey: 'night-report',
+    }));
+    expect(again.terminal).toBe('SILENT');
+    expect(again.code).toBe('DUPLICATE_REPORT');
+
+    // Quiet observations that repeat the snapshot still short-circuit.
+    const quietRepeat = await kernel.ingest(observationEvent({
+      occurredAt: '2026-01-11T09:02:00.000Z',
+      observedVersion: 1,
+      evidenceId: 'ev-4',
+    }));
+    expect(quietRepeat.code).toBe('NO_STATE_CHANGE');
+  });
+
   it('15. daily action budget is per principal and rolls over on the next UTC day', async () => {
     const todo = todoAdapter();
     const c = clock(T0);

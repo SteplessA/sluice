@@ -9,7 +9,7 @@
 | 结果码 | 触发场景 |
 |---|---|
 | `DUPLICATE_IDEMPOTENCY_KEY` | 同一 `(principalId, idempotencyKey)` 与相同载荷此前已经处理过 |
-| `NO_STATE_CHANGE` | 观察重复了当前版本且数据完全相同 |
+| `NO_STATE_CHANGE` | 安静观察重复了当前版本且数据完全相同 |
 | `STALE_OBSERVATION` | 观察携带的版本比已存快照更旧 |
 | `QUIET_HOURS` | 主动通知落在免打扰时段内；事实照常记录 |
 | `DUPLICATE_REPORT` | `reportKey` 当天已经送达过 |
@@ -70,7 +70,7 @@
 
 | 结果码 | 触发场景 |
 |---|---|
-| `SCOPE_DENIED` | 主体的授权覆盖的是其他作用域，或实体作用域与已批准作用域不同 |
+| `SCOPE_DENIED` | 主体的授权覆盖的是其他作用域，实体作用域与清单作用域不同，或委托作用域超出授予者的授权 |
 | `ROLE_DENIED` | 主体角色不在 `allowedRoles` 内，或请求方角色在确认前发生变化 |
 | `ENTITY_NOT_FOUND` | `mode: 'existing'` 的目标实体不存在 |
 | `ENTITY_ALREADY_EXISTS` | `mode: 'create'` 的目标实体在请求或确认前已存在 |
@@ -112,7 +112,7 @@
 | `PROPOSAL_REJECTED` | 人工拒绝了提案 |
 | `PROPOSAL_EXPIRED` | 确认到达时按内核时间已超过 `expiresAt`；提案转为 `expired`（在此之前仍保持 `pending`） |
 | `STALE_EPOCH` | 提案已被更新的轮次作废 |
-| `STALE_ENTITY_VERSION` | 实时实体版本与期望版本不同；提案作废 |
+| `STALE_ENTITY_VERSION` | 变更提案的实时实体版本与期望版本不同；提案作废 |
 | `TARGET_DELETED` | 目标实体在确认前被删除；提案作废 |
 | `MANIFEST_VERSION_CHANGED` | 动作清单版本变化；提案作废 |
 | `MANIFEST_SCOPE_CHANGED` | 动作清单作用域变化；提案作废 |

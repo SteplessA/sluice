@@ -82,7 +82,7 @@ interface ActionManifest {
 | `requesterRole`、`requesterScopes` | 请求方的角色与作用域授权，在确认时重新核验，并用于创建提案的确认路由。 |
 | `proposalDigest` | 覆盖完整提案的摘要：编号、动作契约、主体、角色、授权、作用域、轮次、目标、期望版本、参数、原因、创建时间与过期时间。默认 SHA-256；配置 `integrityKey` 后为 HMAC-SHA256。 |
 | `beforeSnapshot` | 请求时的实时实体状态（创建提案为 `null`），在提案未决期间用于所有权、版本与差异核对。 |
-| `expectedEntityVersion` | 乐观锁。外部软件改动实体后，确认时返回 `STALE_ENTITY_VERSION` 并作废提案。 |
+| `expectedEntityVersion` | 变更动作的乐观锁。外部软件改动实体后，确认时返回 `STALE_ENTITY_VERSION` 并作废提案；只读提案按当前实时状态回答。 |
 | `epoch` | 按 `(主体, 作用域)` 计数的轮次。带 `supersedePending: true` 的新请求通过校验后递增轮次，并作废旧提案。 |
 | `expiresAt` | 确认窗口，默认取账本策略或 `policyEvaluator` 的 `ttlMs`，以内核时钟判断。过期在确认到达时判定：在此之前已过期的提案仍保持 `pending`，确认到达后以 `expired` 结案（`BLOCKED / PROPOSAL_EXPIRED`）。 |
 | `status` | `pending → executing → executed | failed | uncertain`，或 `rejected | superseded | expired`。 |
@@ -170,8 +170,8 @@ interface ActionPermit {
 
 - `owner`、`collaborator` 与 `system` 角色可以上报观察；`observer` 保持只读。
 - 传感器代其他所有者上报时设置 `onBehalfOf: ownerId`，并持有覆盖该作用域与 `'observation'` 动作的活跃委托（带 `proactiveNotify: true` 时还需要 `'observation.notify'`）。主动打扰额度与报告键去重计入被代理的所有者。
-- 版本单调：较旧版本返回 `SILENT / STALE_OBSERVATION`；同版本同数据返回 `SILENT / NO_STATE_CHANGE`；同版本不同数据返回 `BLOCKED / VERSION_DATA_CONFLICT`。
-- `proactiveNotify: true` 时经过打扰账本：放行则 `OBSERVATION_NOTIFIED`，否则以 `QUIET_HOURS` 等 `SILENT` 结果安静延后。被延后的报告键保持未使用，可在下一个开放窗口送达。
+- 版本单调：较旧版本返回 `SILENT / STALE_OBSERVATION`；同版本同数据的安静观察返回 `SILENT / NO_STATE_CHANGE`；同版本不同数据返回 `BLOCKED / VERSION_DATA_CONFLICT`。
+- `proactiveNotify: true` 时经过打扰账本：放行则 `OBSERVATION_NOTIFIED`，否则以 `QUIET_HOURS` 等 `SILENT` 结果安静延后。重复当前快照的主动重试仍会进入账本且不改写实体，因此被延后的报告键保持未使用，可在下一个开放窗口送达。
 
 ## 哈希链运行日志与归档
 

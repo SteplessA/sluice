@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
-import { mkdir, open, readFile, rename, stat, unlink } from 'node:fs/promises';
+import { mkdir, open, readFile, unlink } from 'node:fs/promises';
 import { dirname } from 'node:path';
+import { acquireLease, fsyncDirectory, renameWithRetry } from '../file-io.js';
 import { StorageConflictError, StorageCorruptionError } from '../store.js';
 
 export interface VersionedRecord<T> {
@@ -15,12 +16,7 @@ export interface RecordFileSnapshot<T> {
 
 const RECORD_FILE_SCHEMA_VERSION = 1 as const;
 const FILE_MODE = 0o600;
-const LOCK_STALE_MS = 30_000;
-const LOCK_WAIT_MS = 3_000;
-const LOCK_POLL_MS = 25;
-const RENAME_RETRY_CODES = new Set(['EPERM', 'EACCES', 'EBUSY', 'ENOTEMPTY']);
 
-const delay = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 const isNodeError = (err: unknown): err is NodeJS.ErrnoException => err instanceof Error && 'code' in err;
 const isEnoent = (err: unknown): boolean => isNodeError(err) && err.code === 'ENOENT';
 const isPlainObject = (value: unknown): value is Record<string, unknown> =>
@@ -32,11 +28,12 @@ const isRecordEnvelope = (value: unknown): value is { version: number; record: u
 
 /**
  * Revision-checked JSON persistence for versioned adapter records.
- * Serializes writes per instance, coordinates across writers with a UUID-token
- * lock file, writes through an fsynced 0o600 temporary file, and replaces the
- * target with one atomic rename, retrying transient Windows sharing locks. When
- * replacement keeps failing, the previous official file stays intact and the
- * save reports StorageConflictError; the official file is never unlinked first.
+ * Serializes writes per instance, coordinates across writers with the same lease
+ * lock directory as the snapshot store, re-checks ownership before the commit,
+ * writes through an fsynced 0o600 temporary file, and replaces the target with
+ * one atomic rename, retrying transient Windows sharing locks. When replacement
+ * keeps failing, the previous official file stays intact and the save reports
+ * StorageConflictError; the official file is never unlinked first.
  */
 export class JsonRecordFile<T> {
   private readonly filePath: string;
@@ -101,7 +98,7 @@ export class JsonRecordFile<T> {
     if (!isNonNegInt(expectedRevision)) throw new RangeError('expectedRevision must be a non-negative integer');
     const normalized = this.normalizeRecords(records);
     await mkdir(dirname(this.filePath), { recursive: true });
-    const release = await acquireLock(`${this.filePath}.lock`);
+    const lock = await acquireLease(this.filePath, 'Record');
     let tmpPath: string | null = null;
     try {
       const existing = await this.readSnapshot();
@@ -120,6 +117,7 @@ export class JsonRecordFile<T> {
       } finally {
         await handle.close().catch(() => undefined);
       }
+      if (!(await lock.held())) throw new StorageConflictError(`Record file lock was lost before commit: ${this.filePath}`);
       await renameWithRetry(tmpPath, this.filePath);
       tmpPath = null;
       await fsyncDirectory(dirname(this.filePath));
@@ -128,71 +126,8 @@ export class JsonRecordFile<T> {
       if (tmpPath) await unlink(tmpPath).catch(() => undefined);
       throw err;
     } finally {
-      await release();
+      await lock.release();
     }
   }
 }
 
-async function probeLock(lockPath: string): Promise<'missing' | 'stale' | 'live'> {
-  const now = Date.now();
-  try {
-    if (now - (await stat(lockPath)).mtimeMs > LOCK_STALE_MS) return 'stale';
-    const parsed: unknown = JSON.parse(await readFile(lockPath, 'utf8'));
-    const createdMs = isPlainObject(parsed) && typeof parsed.createdAt === 'string' ? Date.parse(parsed.createdAt) : NaN;
-    return Number.isFinite(createdMs) && now - createdMs > LOCK_STALE_MS ? 'stale' : 'live';
-  } catch (err) {
-    return isEnoent(err) ? 'missing' : 'live';
-  }
-}
-
-async function releaseLock(lockPath: string, expectedToken: string): Promise<void> {
-  try {
-    const parsed: unknown = JSON.parse(await readFile(lockPath, 'utf8'));
-    if (isPlainObject(parsed) && parsed.token === expectedToken) await unlink(lockPath).catch(() => undefined);
-  } catch { /* Leave a missing lock or another writer's lock as-is. */ }
-}
-
-async function acquireLock(lockPath: string): Promise<() => Promise<void>> {
-  const token = randomUUID();
-  const deadline = Date.now() + LOCK_WAIT_MS;
-  for (;;) {
-    try {
-      const handle = await open(lockPath, 'wx', FILE_MODE);
-      let wrote = false;
-      try {
-        await handle.writeFile(JSON.stringify({ token, createdAt: new Date().toISOString() }), 'utf8');
-        wrote = true;
-      } finally {
-        await handle.close().catch(() => undefined);
-        if (!wrote) await unlink(lockPath).catch(() => undefined);
-      }
-      return () => releaseLock(lockPath, token);
-    } catch (err) {
-      if (!isNodeError(err) || err.code !== 'EEXIST') throw err;
-    }
-    const status = await probeLock(lockPath);
-    const removedStale = status === 'stale' && (await unlink(lockPath).then(() => true, isEnoent));
-    if ((status === 'missing' || removedStale) && Date.now() <= deadline) continue;
-    if (Date.now() > deadline) throw new StorageConflictError(`Record file is locked by another writer: ${lockPath}`);
-    await delay(LOCK_POLL_MS);
-  }
-}
-
-async function renameWithRetry(from: string, to: string): Promise<void> {
-  for (let attempt = 0; attempt < 8; attempt += 1) {
-    try { await rename(from, to); return; } catch (err) {
-      if (!isNodeError(err) || !err.code || !RENAME_RETRY_CODES.has(err.code)) throw err;
-      await delay(50 + attempt * 50);
-    }
-  }
-  throw new StorageConflictError(`Could not replace ${to} after retrying Windows sharing locks`);
-}
-
-async function fsyncDirectory(dir: string): Promise<void> {
-  let handle: Awaited<ReturnType<typeof open>> | undefined;
-  try {
-    handle = await open(dir, 'r');
-    await handle.sync();
-  } catch { /* Directory fsync is best-effort across platforms. */ }
-  finally { await handle?.close().catch(() => undefined); }
-}

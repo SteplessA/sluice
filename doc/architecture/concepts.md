@@ -80,7 +80,7 @@ A proposal is the durable record of a confirmation request:
 | `requesterRole`, `requesterScopes` | Role and scope grants of the requesting principal, re-checked at confirmation time and used for creation-proposal approval routing. |
 | `proposalDigest` | Digest over the full proposal: id, action contract, principal, role, scopes, scope, epoch, target, expected version, arguments, reason, created-at and expiry. SHA-256 by default; HMAC-SHA256 when `integrityKey` is configured. |
 | `beforeSnapshot` | Live entity state at request time (`null` for creation proposals); drives ownership, version and delta checks while open. |
-| `expectedEntityVersion` | Optimistic lock. If external software changes the entity, confirmation returns `STALE_ENTITY_VERSION` and supersedes the proposal. |
+| `expectedEntityVersion` | Optimistic lock for mutating actions. If external software changes the entity, confirmation returns `STALE_ENTITY_VERSION` and supersedes the proposal; read-only proposals answer from the current live state. |
 | `epoch` | Per `(principal, scope)` turn counter. A newer accepted request with `supersedePending: true` bumps the epoch and supersedes older pending proposals. |
 | `expiresAt` | Confirmation window, default from ledger policy or `policyEvaluator` `ttlMs`. Evaluated against kernel time when a decision arrives; until then an expired proposal stays `pending` and a decision resolves it as `expired` (`BLOCKED / PROPOSAL_EXPIRED`). |
 | `status` | `pending → executing → executed | failed | uncertain`, or `rejected | superseded | expired`. |
@@ -168,8 +168,8 @@ An `observation` event records an external fact about an entity (for example fro
 
 - Owner, collaborator and system roles may contribute observations; `observer` is read-only.
 - When reporting for another owner, the sensor sets `onBehalfOf: ownerId` and holds an active delegation covering the observation scope and `'observation'` (plus `'observation.notify'` when `proactiveNotify: true`). Proactive budgets and report-key deduplication charge to the delegating owner.
-- Versions are monotonic: an older version returns `SILENT / STALE_OBSERVATION`; the same version with identical data returns `SILENT / NO_STATE_CHANGE`; the same version with different data returns `BLOCKED / VERSION_DATA_CONFLICT`.
-- `proactiveNotify: true` goes through the interruption ledger, returning `OBSERVATION_NOTIFIED` or a `SILENT` deferral such as `QUIET_HOURS`. Suppressed report keys stay unused and can be delivered on the next open window.
+- Versions are monotonic: an older version returns `SILENT / STALE_OBSERVATION`; the same version with identical data returns `SILENT / NO_STATE_CHANGE` for a quiet observation; the same version with different data returns `BLOCKED / VERSION_DATA_CONFLICT`.
+- `proactiveNotify: true` goes through the interruption ledger, returning `OBSERVATION_NOTIFIED` or a `SILENT` deferral such as `QUIET_HOURS`. A proactive retry that repeats the current snapshot still reaches the ledger without rewriting the entity, so suppressed report keys stay unused and can be delivered on the next open window.
 
 ## Hash-chained run log and archive
 

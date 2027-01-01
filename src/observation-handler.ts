@@ -7,6 +7,7 @@ import {
   sha256Canonical,
   validateEntityRef,
   type KernelEvent,
+  type RunRecord,
 } from './ir.js';
 import { checkProactiveInterruption } from './ledger.js';
 import { findObservationDelegation } from './delegation.js';
@@ -14,6 +15,28 @@ import { canAccessScope, result, type KernelRuntime, type PartialRecord } from '
 import type { KernelSnapshot } from './store.js';
 
 const OBSERVATION_ROLES = new Set(['owner', 'collaborator', 'system']);
+
+type ObservationResultFields = Partial<
+  Pick<RunRecord, 'delegationId' | 'entityRef' | 'beforeVersion' | 'afterVersion' | 'evidenceIds'>
+>;
+
+/** Applies the interruption gate for a proactive observation and charges the ledger when it allows delivery. */
+function proactiveDecision(
+  runtime: KernelRuntime,
+  draft: KernelSnapshot,
+  scope: string,
+  ownerId: string,
+  reportKey: string | undefined,
+  fields: ObservationResultFields,
+): PartialRecord {
+  const gate = checkProactiveInterruption(draft.ledger, runtime.policy, ownerId, reportKey, runtime.now);
+  if (!gate.allow) {
+    const terminal = gate.code === 'DUPLICATE_REPORT' || gate.code === 'QUIET_HOURS' || gate.code === 'INTERRUPTION_BUDGET_EXHAUSTED' ? 'SILENT' : 'HANDOVER';
+    return result(scope, terminal, gate.code, gate.reason, fields);
+  }
+  draft.ledger = gate.next;
+  return result(scope, 'COMMIT', 'OBSERVATION_NOTIFIED', 'Observation recorded and notification window open', fields);
+}
 
 export function handleObservation(
   runtime: KernelRuntime,
@@ -113,9 +136,20 @@ export function handleObservation(
       if (existingDigest !== nextDataDigest) {
         return result(scope, 'BLOCKED', 'VERSION_DATA_CONFLICT', 'Same version reported with different data', base);
       }
-      return result(scope, 'SILENT', 'NO_STATE_CHANGE', 'Observation matches the current snapshot', {
+      if (!event.proactiveNotify) {
+        return result(scope, 'SILENT', 'NO_STATE_CHANGE', 'Observation matches the current snapshot', {
+          ...base,
+          beforeVersion: existing.version,
+        });
+      }
+      // A proactive observation that repeats the current snapshot is a fresh notification attempt:
+      // the interruption gate decides delivery and the stored entity stays untouched.
+      return proactiveDecision(runtime, draft, scope, ownerId, event.reportKey, {
         ...base,
+        ...(delegationId !== null ? { delegationId } : {}),
         beforeVersion: existing.version,
+        afterVersion: existing.version,
+        evidenceIds: [event.evidenceId],
       });
     }
   }
@@ -139,13 +173,7 @@ export function handleObservation(
   };
 
   if (event.proactiveNotify) {
-    const gate = checkProactiveInterruption(draft.ledger, runtime.policy, ownerId, event.reportKey, runtime.now);
-    if (!gate.allow) {
-      const terminal = gate.code === 'DUPLICATE_REPORT' || gate.code === 'QUIET_HOURS' || gate.code === 'INTERRUPTION_BUDGET_EXHAUSTED' ? 'SILENT' : 'HANDOVER';
-      return result(scope, terminal, gate.code, gate.reason, versions);
-    }
-    draft.ledger = gate.next;
-    return result(scope, 'COMMIT', 'OBSERVATION_NOTIFIED', 'Observation recorded and notification window open', versions);
+    return proactiveDecision(runtime, draft, scope, ownerId, event.reportKey, versions);
   }
 
   return result(scope, 'COMMIT', 'OBSERVATION_RECORDED', 'Observation recorded quietly', versions);

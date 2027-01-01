@@ -15,7 +15,7 @@ pnpm verify   # typecheck, test typecheck, build, full test suite
 
 - The kernel core stays domain-agnostic, channel-agnostic and runtime-agnostic. External software connects through capability adapters, and entry points submit events carrying an explicit `Principal`.
 - `tests/architecture_guards.test.ts` checks the vocabulary boundary, dependency direction, Node built-in allowlist, closed five-terminal set, 350-line module budget, zero runtime dependencies and package self-containment.
-- Adapters serve as external plug-ins: the kernel ships three sample adapters under `src/adapters/`, while demos, hosts, the CLI, the Web console and bridged reference adapters live in [`sluice-examples`](https://github.com/SteplessA/sluice-examples).
+- Adapters serve as external plug-ins: the kernel ships three sample adapters (`file_store`, `reminder_window`, `todo_adapter`) under `src/adapters/`, while demos, hosts, the CLI, the Web console and bridged reference adapters live in [`sluice-examples`](https://github.com/SteplessA/sluice-examples).
 - Public values are deep-frozen; persisted snapshots are validated on load; mutations carry a one-time `ActionPermit` and post-execution verification.
 
 ## Coding style

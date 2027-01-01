@@ -36,7 +36,7 @@
 - 未知的 `adapterId` / `actionName` → `BLOCKED / UNKNOWN_ACTION`。
 - 作用域授权检查 → `BLOCKED / SCOPE_DENIED`；角色检查 → `BLOCKED / ROLE_DENIED`。
 - `args` 通过清单严格校验，不通过时返回 `BLOCKED`，代码为 `INVALID_ARGS`、`RESERVED_ARG_KEY`、`UNEXPECTED_ARG`、`MISSING_ARG`、`INVALID_ARG_TYPE`、`ARG_OUT_OF_RANGE`、`ARG_NOT_IN_ENUM`、`INVALID_TARGET_ID` 之一。
-- 实时读取目标实体。`mode: 'create'` 的动作期望目标尚不存在（已存在 → `BLOCKED / ENTITY_ALREADY_EXISTS`）；`mode: 'existing'` 的变更动作目标不存在 → `BLOCKED / ENTITY_NOT_FOUND`；所有者不符时，若主体持有覆盖该实体与动作的活跃 `Delegation` 则可代为执行，否则 → `BLOCKED / ENTITY_OWNER_MISMATCH`；读取错误 → `HANDOVER / UPSTREAM_READ_FAILED` 或 `UPSTREAM_READ_INVALID`。
+- 实时读取目标实体。`mode: 'create'` 的动作期望目标尚不存在（已存在 → `BLOCKED / ENTITY_ALREADY_EXISTS`）；`mode: 'existing'` 的变更动作目标不存在 → `BLOCKED / ENTITY_NOT_FOUND`；实体作用域与清单作用域不同或不在主体的授权范围内 → `BLOCKED / SCOPE_DENIED`；所有者不符时，若主体持有覆盖该实体与动作的活跃 `Delegation` 则可代为执行，否则 → `BLOCKED / ENTITY_OWNER_MISMATCH`；读取错误 → `HANDOVER / UPSTREAM_READ_FAILED` 或 `UPSTREAM_READ_INVALID`。
 - `supersedePending: true` 在请求本身通过校验与策略之后，递增 `(主体, 作用域)` 轮次，并作废同一主体在该作用域内较早的待确认提案。
 - 策略结果为 `deny` → `BLOCKED`，使用评估器给出的代码。`require_approval` → `DEFERRED` 并创建提案；若已有完全相同的待确认提案，则返回 `DEFERRED / PROPOSAL_ALREADY_PENDING`（已过 `expiresAt` 的提案在确认结案之前仍属待确认，因此仍会归并相同的重复请求）。
 - 直行变更依次预留预算、签发并消费许可、落盘意图、执行并验证。
@@ -68,7 +68,7 @@
 7. 根据提案字段重算的存储摘要一致（不符时 `TAMPERED_PROPOSAL`，状态变为 `failed`），并等于 `expectedDigest`（不符时 `DIGEST_MISMATCH`，提案保持待确认）。
 8. 清单仍处于注册状态（`UNKNOWN_ACTION`）；清单版本与默认作用域未变（`MANIFEST_VERSION_CHANGED` / `MANIFEST_SCOPE_CHANGED`，提案作废）。
 9. 参数重新校验；重新推导出的目标引用与原提案一致（否则 `TAMPERED_PROPOSAL`）；请求方角色与作用域仍然获得授权（`ROLE_DENIED`）。
-10. 实时读取实体：读取错误 → `HANDOVER`；`mode: 'create'` 的目标已存在 → `BLOCKED / ENTITY_ALREADY_EXISTS`；`existing` 目标的作用域、所有者或版本不符 → `BLOCKED`（`SCOPE_DENIED`、`ENTITY_OWNER_MISMATCH`、`STALE_ENTITY_VERSION`）；目标已消失 → `TARGET_DELETED`（作废）或 `ENTITY_NOT_FOUND`。针对他人实体的提案会重新核对活跃委托依然有效。
+10. 以请求方身份实时读取实体：读取错误 → `HANDOVER`；`mode: 'create'` 的目标已存在 → `BLOCKED / ENTITY_ALREADY_EXISTS`；`existing` 目标的作用域或所有者不符 → `BLOCKED`（`SCOPE_DENIED`、`ENTITY_OWNER_MISMATCH`）；变更提案的版本不符 → `BLOCKED / STALE_ENTITY_VERSION`（作废），只读提案则按当前实时状态回答；目标已消失 → `TARGET_DELETED`（作废）或 `ENTITY_NOT_FOUND`。针对他人实体的提案会重新核对活跃委托依然有效。
 11. 该提案尚未拥有许可（已有则 `PERMIT_ALREADY_ISSUED`）。
 12. 针对请求方重新评估策略：`deny` → `BLOCKED`，使用评估器代码；`require_approval` 但未触发清单确认下限 → `APPROVAL_INSUFFICIENT`。
 13. 只读提案直接执行（`COMMIT / PROPOSAL_EXECUTED`，跳过许可与预算），进入终态后脱敏，`resolutionNote` 为 `'Read-only action answered'`，查询数据通过 `ingestWithOutput` 的 `output` 返回。
@@ -131,8 +131,8 @@
 - `owner`、`collaborator`、`system` 角色可以上报观察；`observer` 返回 `BLOCKED / ROLE_DENIED`。
 - 字段格式有误 → `BLOCKED / INVALID_OBSERVATION`、`INVALID_OBSERVATION_DATA`、`INVALID_VERSION`、`MISSING_EVIDENCE`。
 - 所有权：`ownerId !== principal.id` 时，主体需要设置 `onBehalfOf: ownerId` 并持有覆盖该所有者、该作用域与动作 `'observation'` 的活跃委托（带 `proactiveNotify: true` 时还需要 `'observation.notify'`）；否则返回 `ENTITY_OWNER_MISMATCH` 或委托校验对应的 `BLOCKED` 代码。更改已有实体的所有者或作用域 → `ENTITY_OWNERSHIP_CONFLICT`。
-- 版本规则：较旧 → `SILENT / STALE_OBSERVATION`；版本相同且数据相同 → `SILENT / NO_STATE_CHANGE`；版本相同但数据不同 → `BLOCKED / VERSION_DATA_CONFLICT`；较新 → 记录。
-- 带 `proactiveNotify` 时：打扰账本放行则 `COMMIT / OBSERVATION_NOTIFIED`；否则以 `SILENT` 返回 `QUIET_HOURS`、`DUPLICATE_REPORT` 或 `INTERRUPTION_BUDGET_EXHAUSTED`。无论通知是否送达，观察都会记录。代为上报时，主动打扰额度与报告键去重计入被代理的所有者。
+- 版本规则：较旧 → `SILENT / STALE_OBSERVATION`；版本相同且数据相同的安静观察 → `SILENT / NO_STATE_CHANGE`；版本相同但数据不同 → `BLOCKED / VERSION_DATA_CONFLICT`；较新 → 记录。
+- 带 `proactiveNotify` 时：打扰账本放行则 `COMMIT / OBSERVATION_NOTIFIED`；否则以 `SILENT` 返回 `QUIET_HOURS`、`DUPLICATE_REPORT` 或 `INTERRUPTION_BUDGET_EXHAUSTED`。无论通知是否送达，观察都会记录；重复当前快照的主动重试由同一账本判定，不改写实体。代为上报时，主动打扰额度与报告键去重计入被代理的所有者。
 
 ## 幂等
 

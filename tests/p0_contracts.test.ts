@@ -485,6 +485,33 @@ describe('P0 action manifest, parameter and creation contracts', () => {
     expect(spoof.code).toBe('VERIFICATION_FAILED');
     expect(spoof.verification?.ok).toBe(false);
   });
+
+  it('blocks direct actions when the live entity scope differs from the manifest scope', async () => {
+    const adapter = new FixtureAdapter({ ...thingEntity(ALICE.id, 'Other scope'), scope: 'local:other' }, THING_MANIFESTS);
+    const kernel = await Sluice.create({ providers: [adapter], clock: () => T0 });
+    const dualOwner: Principal = { id: ALICE.id, role: 'owner', scopes: ['local:thing', 'local:other'] };
+    const denied = await kernel.ingest(
+      requestEvent({ adapterId: 'fixture', actionName: 'thing.rename', args: { id: 'thing-1', label: 'Denied' }, principal: dualOwner }),
+    );
+    expect(denied.terminal).toBe('BLOCKED');
+    expect(denied.code).toBe('SCOPE_DENIED');
+    expect(adapter.entity?.data.label).toBe('Other scope');
+    expect(adapter.contexts).toHaveLength(0);
+
+    const agentDual: Principal = { id: 'agent-dual', role: 'system', scopes: ['local:thing', 'local:other'] };
+    const grant = await kernel.ingest(
+      grantEvent({ principal: ALICE_LOCAL, scopes: ['local:thing'], actions: ['fixture.thing.rename'], toPrincipalId: 'agent-dual' }),
+    );
+    expect(grant.terminal).toBe('COMMIT');
+    const delegated = await kernel.ingest(
+      requestEvent({ adapterId: 'fixture', actionName: 'thing.rename', args: { id: 'thing-1', label: 'Delegated' }, principal: agentDual }),
+    );
+    expect(delegated.terminal).toBe('BLOCKED');
+    expect(delegated.code).toBe('SCOPE_DENIED');
+    expect(delegated.delegationId ?? null).toBeNull();
+    expect(adapter.entity?.data.label).toBe('Other scope');
+    expect(adapter.contexts).toHaveLength(0);
+  });
 });
 
 describe('P0 delegation contracts for sensors and agents', () => {
@@ -526,6 +553,31 @@ describe('P0 delegation contracts for sensors and agents', () => {
     expect(rootGrant.scope).toBe('global');
     const nsGrant = await kernel.ingest(grantEvent({ principal: wildcardOwner, scopes: ['local:*'], toPrincipalId: 'agent-ns' }));
     expect(nsGrant.scope).toBe('local:delegation');
+  });
+
+  it('bounds wildcard delegations to the owner wildcard grants', async () => {
+    const kernel = await Sluice.create({ clock: () => T0 });
+    const exactOwner: Principal = { id: 'exact-owner', role: 'owner', scopes: ['local'] };
+    const exactWildcard = await kernel.ingest(
+      grantEvent({ principal: exactOwner, scopes: ['local:*'], toPrincipalId: 'agent-wild' }),
+    );
+    expect(exactWildcard.terminal).toBe('BLOCKED');
+    expect(exactWildcard.code).toBe('SCOPE_DENIED');
+    const segmentOwner: Principal = { id: 'segment-owner', role: 'owner', scopes: ['local:todo'] };
+    const nestedWildcard = await kernel.ingest(
+      grantEvent({ principal: segmentOwner, scopes: ['local:todo:*'], toPrincipalId: 'agent-nested' }),
+    );
+    expect(nestedWildcard.terminal).toBe('BLOCKED');
+    expect(nestedWildcard.code).toBe('SCOPE_DENIED');
+    const wildcardOwner: Principal = { id: 'wild', role: 'owner', scopes: ['local:*'] };
+    const allowed = await kernel.ingest(
+      grantEvent({ principal: wildcardOwner, scopes: ['local:*'], toPrincipalId: 'agent-all' }),
+    );
+    expect(allowed.terminal).toBe('COMMIT');
+    const exactAllowed = await kernel.ingest(
+      grantEvent({ principal: exactOwner, scopes: ['local'], toPrincipalId: 'agent-exact' }),
+    );
+    expect(exactAllowed.terminal).toBe('COMMIT');
   });
 
   it('revokes only from the granting owner and reports repeated revocation quietly', async () => {
@@ -792,7 +844,7 @@ describe('P0 delegation contracts for sensors and agents', () => {
     );
     expect(Object.keys(plain)).not.toContain('output');
 
-    // A read-only proposal deferred by a custom policy still executes once approved and returns its output.
+    // A read-only proposal deferred by a custom policy answers from the current live state once approved.
     const review = new FixtureAdapter(thingEntity(), THING_MANIFESTS);
     const kernel2 = await Sluice.create({
       providers: [review],
@@ -804,17 +856,20 @@ describe('P0 delegation contracts for sensors and agents', () => {
     );
     expect(deferred.terminal).toBe('DEFERRED');
     const digest = kernel2.getPendingProposals(ALICE_LOCAL)[0]!.proposalDigest;
+    review.entity = { ...review.entity!, version: 2, data: { ...review.entity!.data, label: 'Changed externally' } };
     const approved = await kernel2.ingestWithOutput(
       decisionEvent(deferred.proposalId!, { principal: ALICE_LOCAL, expectedDigest: digest }),
     );
     expect(approved.record.terminal).toBe('COMMIT');
     expect(approved.record.code).toBe('PROPOSAL_EXECUTED');
-    expect(approved.output).toEqual({ id: 'thing-1', label: 'Original' });
+    expect(approved.output).toEqual({ id: 'thing-1', label: 'Changed externally' });
     expect(review.contexts.at(-1)?.proposalId).toBe(deferred.proposalId);
+    expect(review.contexts.at(-1)?.principal.id).toBe(ALICE_LOCAL.id);
 
     // A delegated read-only proposal is executed under the requester's delegation.
+    const delegatedAdapter = new FixtureAdapter(thingEntity(), THING_MANIFESTS);
     const kernel3 = await Sluice.create({
-      providers: [new FixtureAdapter(thingEntity(), THING_MANIFESTS)],
+      providers: [delegatedAdapter],
       clock: () => T0,
       policyEvaluator: () => ({ outcome: 'require_approval', code: 'READ_REVIEW', reason: 'Reviewed read' }),
     });
@@ -830,6 +885,93 @@ describe('P0 delegation contracts for sensors and agents', () => {
     expect(approvedRead.record.terminal).toBe('COMMIT');
     expect(approvedRead.record.delegationId).toBe(grant3.delegationId);
     expect(approvedRead.output).toEqual({ id: 'thing-1', label: 'Original' });
+    expect(delegatedAdapter.contexts.at(-1)?.principal.id).toBe(AGENT_LOCAL.id);
+    expect(delegatedAdapter.contexts.at(-1)?.delegationId).toBe(grant3.delegationId);
+  });
+
+  it('reads live state and answers approved read-only proposals as the requester', async () => {
+    const base = thingEntity();
+    const reads: string[] = [];
+    const contexts: ActionExecutionContext[] = [];
+    const scoped: CapabilityProvider = {
+      adapterId: 'fixture',
+      listManifests: () => THING_MANIFESTS,
+      readEntity: (ref, principal) => {
+        reads.push(principal.id);
+        if (base.ref.entityId !== ref.entityId || principal.id !== ALICE.id) return null;
+        return structuredClone(base);
+      },
+      execute: (name, _args, ctx) => {
+        contexts.push(ctx);
+        if (name === 'thing.show') return { ok: true, data: cloneFrozen({ viewer: ctx.principal.id }) };
+        return { ok: false, errorCode: 'UNKNOWN_ACTION', errorMessage: name };
+      },
+    };
+    const kernel = await Sluice.create({
+      providers: [scoped],
+      clock: () => T0,
+      policyEvaluator: () => ({ outcome: 'require_approval', code: 'READ_REVIEW', reason: 'Reviewed read' }),
+    });
+    const deferred = await kernel.ingest(
+      requestEvent({ adapterId: 'fixture', actionName: 'thing.show', args: { id: 'thing-1' }, principal: CAROL_LOCAL }),
+    );
+    expect(deferred.terminal).toBe('DEFERRED');
+    const pending = kernel.getPendingProposals(ALICE_LOCAL);
+    expect(pending).toHaveLength(1);
+    expect(pending[0]?.beforeSnapshot).toBeNull();
+    const approved = await kernel.ingestWithOutput(
+      decisionEvent(deferred.proposalId!, { principal: ALICE_LOCAL, expectedDigest: pending[0]!.proposalDigest }),
+    );
+    expect(approved.record.terminal).toBe('COMMIT');
+    expect(approved.record.code).toBe('PROPOSAL_EXECUTED');
+    expect(approved.record.delegationId ?? null).toBeNull();
+    expect(approved.output).toEqual({ viewer: CAROL.id });
+    expect(contexts.at(-1)?.principal.id).toBe(CAROL.id);
+    expect(contexts.at(-1)?.delegationId).toBeUndefined();
+    expect(reads.at(-1)).toBe(CAROL.id);
+    expect(kernel.getPendingProposals(ALICE_LOCAL)).toHaveLength(0);
+
+    const delegatedContexts: ActionExecutionContext[] = [];
+    const delegatedReads: string[] = [];
+    const delegatedAdapter: CapabilityProvider = {
+      adapterId: 'fixture',
+      listManifests: () => THING_MANIFESTS,
+      readEntity: (ref, principal) => {
+        delegatedReads.push(principal.id);
+        if (base.ref.entityId !== ref.entityId) return null;
+        return principal.id === AGENT_LOCAL.id ? structuredClone(base) : null;
+      },
+      execute: (name, _args, ctx) => {
+        delegatedContexts.push(ctx);
+        if (name === 'thing.show') return { ok: true, data: cloneFrozen({ viewer: ctx.principal.id }) };
+        return { ok: false, errorCode: 'UNKNOWN_ACTION', errorMessage: name };
+      },
+    };
+    const kernel2 = await Sluice.create({
+      providers: [delegatedAdapter],
+      clock: () => T0,
+      policyEvaluator: () => ({ outcome: 'require_approval', code: 'READ_REVIEW', reason: 'Reviewed read' }),
+    });
+    const grant = await kernel2.ingest(
+      grantEvent({ principal: ALICE_LOCAL, scopes: ['local:thing'], actions: ['fixture.thing.show'] }),
+    );
+    const delegatedRead = await kernel2.ingest(
+      requestEvent({ adapterId: 'fixture', actionName: 'thing.show', args: { id: 'thing-1' }, principal: AGENT_LOCAL }),
+    );
+    expect(delegatedRead.terminal).toBe('DEFERRED');
+    const pending2 = kernel2.getPendingProposals(ALICE_LOCAL);
+    expect(pending2).toHaveLength(1);
+    expect(pending2[0]?.beforeSnapshot?.ownerId).toBe(ALICE.id);
+    const approved2 = await kernel2.ingestWithOutput(
+      decisionEvent(delegatedRead.proposalId!, { principal: ALICE_LOCAL, expectedDigest: pending2[0]!.proposalDigest }),
+    );
+    expect(approved2.record.terminal).toBe('COMMIT');
+    expect(approved2.record.code).toBe('PROPOSAL_EXECUTED');
+    expect(approved2.record.delegationId).toBe(grant.delegationId);
+    expect(approved2.output).toEqual({ viewer: AGENT_LOCAL.id });
+    expect(delegatedContexts.at(-1)?.principal.id).toBe(AGENT_LOCAL.id);
+    expect(delegatedContexts.at(-1)?.delegationId).toBe(grant.delegationId);
+    expect(delegatedReads.at(-1)).toBe(AGENT_LOCAL.id);
   });
 
   it('creates and queries todos with optional fields through the example adapter', async () => {

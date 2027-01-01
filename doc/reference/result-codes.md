@@ -7,7 +7,7 @@ Each `RunRecord` carries one terminal and one `code`. This page groups the codes
 | Code | When |
 |---|---|
 | `DUPLICATE_IDEMPOTENCY_KEY` | Same `(principalId, idempotencyKey)` and same payload seen before |
-| `NO_STATE_CHANGE` | Observation repeats the current version with identical data |
+| `NO_STATE_CHANGE` | Quiet observation repeats the current version with identical data |
 | `STALE_OBSERVATION` | Observation carries an older version than the stored snapshot |
 | `QUIET_HOURS` | Proactive notification falls inside quiet hours; fact is still recorded |
 | `DUPLICATE_REPORT` | `reportKey` was already delivered today |
@@ -68,7 +68,7 @@ Each `RunRecord` carries one terminal and one `code`. This page groups the codes
 
 | Code | When |
 |---|---|
-| `SCOPE_DENIED` | Principal's grants cover a different scope, entity scope differs from the approved scope, or delegated scopes exceed the owner's grants |
+| `SCOPE_DENIED` | Principal's grants cover a different scope, entity scope differs from the manifest scope, or delegated scopes exceed the owner's grants |
 | `ROLE_DENIED` | Principal role is outside `allowedRoles`, non-owner attempted to grant a delegation, or requester role changed before confirmation |
 | `ENTITY_NOT_FOUND` | Target entity is absent |
 | `ENTITY_ALREADY_EXISTS` | Creation action (`mode: 'create'`) found the target entity already present |
@@ -115,7 +115,7 @@ Each `RunRecord` carries one terminal and one `code`. This page groups the codes
 | `PROPOSAL_REJECTED` | Human rejected the proposal |
 | `PROPOSAL_EXPIRED` | Approval arrived after `expiresAt` on kernel time; the proposal becomes `expired` (until a decision arrives it stays `pending`) |
 | `STALE_EPOCH` | Proposal was superseded by a newer turn epoch |
-| `STALE_ENTITY_VERSION` | Live entity version differs from the expected version; proposal superseded |
+| `STALE_ENTITY_VERSION` | Live entity version differs from the expected version for a mutating proposal; proposal superseded |
 | `TARGET_DELETED` | Target entity was deleted before confirmation; proposal superseded |
 | `MANIFEST_VERSION_CHANGED` | Action manifest version changed; proposal superseded |
 | `MANIFEST_SCOPE_CHANGED` | Action manifest scope changed; proposal superseded |

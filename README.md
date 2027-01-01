@@ -63,10 +63,11 @@ Demos, host entry points (CLI, loopback Web console, timers), the adapter bridge
 | `src/observation-handler.ts` | Handles `observation`: external facts, delegated sensors (`onBehalfOf`), version rules, proactive gating |
 | `src/snapshot-checks.ts` | Per-collection validation helpers for entities, proposals, permits, runs and ledger |
 | `src/snapshot.ts` | Schema v3 snapshot model, deep validation, startup recovery (`recoverExecutingProposals`), error types |
-| `src/store.ts` | In-memory store and crash-safe single-file JSON store (lock + revision + tmp + fsync + rename) |
+| `src/store.ts` | In-memory store and crash-safe single-file JSON store (lease lock + revision + tmp + fsync + rename) |
+| `src/file-io.ts` | Shared file primitives for file-backed stores: cross-process lease lock directory, legacy `.lock` compatibility, rename retry and directory fsync |
 | `src/kernel.ts` | `Sluice`: serialized `ingest` / `ingestWithOutput`, two-phase persistence, archive flushing, read views |
 | `src/index.ts` | Public barrel exports |
-| `src/adapters/file_store.ts` | Versioned JSON record file with strict compare-and-swap for file-backed sample adapters |
+| `src/adapters/file_store.ts` | Versioned JSON record file with strict compare-and-swap and the shared lease lock for file-backed sample adapters |
 | `src/adapters/reminder_window.ts` | Reminder window key helpers for time-windowed sample adapters |
 | `src/adapters/todo_adapter.ts` | Sample external software plug-in (local todo, including `todo.create` and `todo.list`) |
 | `tests/architecture_guards.test.ts` | Architecture invariants: vocabulary, dependency direction, Node allowlist, terminals, line budget, zero runtime dependencies, package self-containment |
@@ -74,6 +75,6 @@ Demos, host entry points (CLI, loopback Web console, timers), the adapter bridge
 | `tests/hardening.test.ts` | Hardening contracts: write-ahead persistence, crash recovery, policy and authority edges, HMAC integrity, store ordering |
 | `tests/p0_contracts.test.ts` | Foundation contracts: parameter schemas, entity creation, delegations, retention/archive/hash chain, proposal redaction and recovery |
 | `tests/todo_adapter_phase2.test.ts` | Sample adapter behaviour: locking, approval awareness and record validation |
-| `tests/file_store.test.ts` | Versioned record file: strict compare-and-swap, corruption detection and write-failure protection |
+| `tests/file_store.test.ts` | Versioned record file: strict compare-and-swap, corruption detection, write-failure protection, and the shared lease lock (contender waiting, stale takeover, commit re-check, renewal) |
 | `tests/reminder_window.test.ts` | Reminder window key syntax and window phase parsing |
 | `sluice-examples` | Demos, host entry points, CLI, Web console, adapter bridge and bridged reference adapters |

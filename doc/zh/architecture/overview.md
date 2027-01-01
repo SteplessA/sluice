@@ -56,6 +56,7 @@ CapabilityProvider 适配器（local-todo 示例、sluice-examples 中的桥接�
 | `src/snapshot-checks.ts` | 实体、提案、许可、运行记录与账本的逐集合校验辅助 |
 | `src/snapshot.ts` | v3 快照模型、深度校验、启动恢复（`recoverExecutingProposals`）、存储错误类型 |
 | `src/store.ts` | 内存存储与崩溃安全的单文件 JSON 存储 |
+| `src/file-io.ts` | 文件存储共用的文件原语：跨进程租约锁目录、旧协议 `.lock` 兼容、重命名重试与目录 `fsync` |
 | `src/kernel.ts` | `Sluice`：串行 `ingest` / `ingestWithOutput`、两阶段持久化、归档冲刷、读视图、账本滚动 |
 | `src/index.ts` | 公共出口 |
 | `src/adapters/file_store.ts` | 带严格比较并交换的版本化 JSON 记录文件 |
